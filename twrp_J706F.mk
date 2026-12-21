@@ -8,7 +8,11 @@ PRODUCT_BRAND := Lenovo
 PRODUCT_MANUFACTURER := Lenovo
 PRODUCT_MODEL := Lenovo TB-J706F
 PRODUCT_RELEASE_NAME := J706F
+# Use the A/B recovery code path and keep the dedicated recovery partition.
+AB_OTA_UPDATER := true
+AB_OTA_PARTITIONS := boot recovery dtbo vbmeta vbmeta_system system system_ext vendor product
 PRODUCT_USE_DYNAMIC_PARTITIONS := true
 PRODUCT_BUILD_SUPER_PARTITION := false
+PRODUCT_BUILD_VENDOR_IMAGE := false
 PRODUCT_COPY_FILES += \
     device/lenovo/J706F/recovery/root/init.recovery.qcom.rc:recovery/root/init.recovery.qcom.rc
