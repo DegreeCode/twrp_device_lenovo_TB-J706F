@@ -1,0 +1,2 @@
+# Initial UI/USB probe. Leave internal storage and A/B partitions unlisted.
+/external_sd vfat /dev/block/mmcblk1p1 flags=display="MicroSD";storage;removable;fsflags=ro,nosuid,nodev
