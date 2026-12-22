@@ -19,5 +19,6 @@ LOCAL_MULTILIB := 64
 LOCAL_MODULE_PATH := $(TARGET_RECOVERY_ROOT_OUT)/system/bin
 LOCAL_SRC_FILES := FbeStatus.cpp
 LOCAL_CPPFLAGS := -Wall -Wextra -Werror -std=c++17
-LOCAL_SHARED_LIBRARIES := libfscrypttwrp
+LOCAL_C_INCLUDES := frameworks/native/libs/binder/ndk/include_platform
+LOCAL_SHARED_LIBRARIES := libfscrypttwrp libbinder_ndk libhidlbase libutils libcutils
 include $(BUILD_EXECUTABLE)

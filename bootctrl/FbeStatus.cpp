@@ -1,4 +1,10 @@
 // Inspect recovery prerequisites without mounting data or requesting a key.
+#include <algorithm>
+#include <android/binder_manager.h>
+#include <android/hidl/manager/1.0/IServiceManager.h>
+#include <cutils/properties.h>
+#include <hidl/ServiceManagement.h>
+#include <vector>
 #include <fscrypt/fscrypt.h>
 #include <fcntl.h>
 #include <linux/fs.h>
@@ -43,6 +49,42 @@ static bool isolated() {
     return ok;
 }
 
+// Passive discovery only. Do not wait for a missing HAL or send credentials.
+static void reportServices() {
+    using android::hardware::hidl_string;
+    using android::hardware::hidl_vec;
+    char state[PROPERTY_VALUE_MAX]{};
+    property_get("init.svc.hwservicemanager", state, "");
+    bool enumerated = false;
+    std::vector<std::string> services;
+    if (!strcmp(state, "running")) {
+        auto manager = android::hardware::defaultServiceManager();
+        if (manager) {
+            auto result = manager->list([&](const hidl_vec<hidl_string>& names) {
+                for (const auto& name : names) services.emplace_back(name.c_str());
+            });
+            enumerated = result.isOk();
+        }
+    }
+    for (const char* name : {"android.hardware.keymaster@4.0::IKeymasterDevice/default",
+                             "android.hardware.keymaster@4.1::IKeymasterDevice/default",
+                             "android.hardware.gatekeeper@1.0::IGatekeeper/default"}) {
+        bool found = std::find(services.begin(), services.end(), name) != services.end();
+        printf("hidl %s %s\n", name, !enumerated ? "unknown" : found ? "registered" : "absent");
+    }
+    property_get("init.svc.servicemanager", state, "");
+    for (const char* name : {"android.hardware.security.keymint.IKeyMintDevice/default",
+                             "android.hardware.gatekeeper.IGatekeeper/default"}) {
+        if (strcmp(state, "running")) {
+            printf("aidl %s unknown\n", name);
+            continue;
+        }
+        AIBinder* binder = AServiceManager_checkService(name);
+        printf("aidl %s %s\n", name, binder ? "registered" : "absent");
+        if (binder) AIBinder_decStrong(binder);
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc != 2 || strcmp(argv[1], "--status")) return 2;
     if (!isolated()) {
@@ -57,6 +99,7 @@ int main(int argc, char** argv) {
            !access("/sys/fs/ext4/features/encryption", F_OK) ? "present" : "unknown");
     printf("kernel_f2fs_encryption=%s\n",
            !access("/sys/fs/f2fs/features/encryption", F_OK) ? "present" : "unknown");
+    reportServices();
     puts("userdata_access=disabled");
     return parsed ? 0 : 1;
 }

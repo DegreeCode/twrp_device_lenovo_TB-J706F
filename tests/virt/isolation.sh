@@ -15,3 +15,8 @@ cat /tmp/fbe-status
 grep -qx 'fscrypt_v2_parser=ready' /tmp/fbe-status
 grep -qx 'userdata_access=disabled' /tmp/fbe-status
 echo 'PASS FBE prerequisites without mounting private data'
+grep -q 'keymaster@4.0::IKeymasterDevice/default ' /tmp/fbe-status
+grep -q 'gatekeeper@1.0::IGatekeeper/default ' /tmp/fbe-status
+grep -q 'keymint.IKeyMintDevice/default ' /tmp/fbe-status
+grep -q 'gatekeeper.IGatekeeper/default ' /tmp/fbe-status
+echo 'PASS passive HIDL and AIDL service checks'
