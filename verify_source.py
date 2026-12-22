@@ -261,6 +261,16 @@ def check(args, tmp):
     if beta >= 7:
         require('ui-target' not in files and b'property.lab.slot.' not in files['twres/landscape.xml'],
                 'guest slot UI probe in recovery')
+    if beta >= 11:
+        require(b'J706F: recovery clock from' in recovery and b'JST-9;JSTDT' in recovery,
+                'missing recovery clock fix')
+        calibration = ROOT / 'prebuilt/j706f-rtc'
+        if calibration.is_file():
+            raw = calibration.read_bytes()
+            require(re.fullmatch(rb'[0-9]{1,10} [0-9]{10}\n', raw) and files.get('j706f-rtc') == raw,
+                    'invalid or mismatched RTC calibration')
+        else:
+            require('j706f-rtc' not in files, 'unexpected device calibration')
     if beta >= 5:
         check_health(files)
         tools += (HEALTH_SERVICE, 'hwservicemanager')
@@ -289,7 +299,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5', 'beta1-6', 'beta1-7', 'beta1-8', 'beta1-9', 'beta1-10'], default='beta1-10')
+    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5', 'beta1-6', 'beta1-7', 'beta1-8', 'beta1-9', 'beta1-10', 'beta1-11'], default='beta1-11')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:

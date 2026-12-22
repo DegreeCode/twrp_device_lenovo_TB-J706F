@@ -26,3 +26,10 @@ PRODUCT_COPY_FILES += \
 # lpdumpd needs the framework Binder service manager even without FBE.
 PRODUCT_COPY_FILES += \
     bootable/recovery/etc/init/servicemanager.rc:recovery/root/system/etc/init/servicemanager.rc
+
+# Optional local calibration: RTC seconds and matching UTC epoch seconds.
+# Never reuse the calibration from a different tablet.
+ifneq ($(wildcard device/lenovo/J706F/prebuilt/j706f-rtc),)
+PRODUCT_COPY_FILES += \
+    device/lenovo/J706F/prebuilt/j706f-rtc:recovery/root/j706f-rtc
+endif

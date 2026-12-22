@@ -344,3 +344,89 @@ diff --git a/gui/action.cpp b/gui/action.cpp
 +	operation_end(status);
 +	return status;
  }
+diff --git a/mtp/ffs/mtp_MtpServer.cpp b/mtp/ffs/mtp_MtpServer.cpp
+--- a/mtp/ffs/mtp_MtpServer.cpp
++++ b/mtp/ffs/mtp_MtpServer.cpp
+@@ -75,5 +75,5 @@
+ 		controlFd = open(FFS_MTP_EP0, O_RDWR);
+ 	} else {
+-		controlFd = open(mtp_device, O_WRONLY);
++		controlFd = TEMP_FAILURE_RETRY(open(mtp_device, O_RDWR | O_CLOEXEC));
+ 	}
+ 	if (controlFd < 0) {
+diff --git a/mtp/ffs/MtpDevHandle.cpp b/mtp/ffs/MtpDevHandle.cpp
+--- a/mtp/ffs/MtpDevHandle.cpp
++++ b/mtp/ffs/MtpDevHandle.cpp
+@@ -61,5 +61,8 @@
+
+ int MtpDevHandle::start(bool /* ptp */) {
+-	mFd.reset(TEMP_FAILURE_RETRY(open(mtp_dev_path, O_RDWR)));
++	// The legacy gadget is exclusive. The server already opened it
++	// for both directions. Only reopen after close() on disconnect.
++	if (mFd.get() >= 0) return 0;
++	mFd.reset(TEMP_FAILURE_RETRY(open(mtp_dev_path, O_RDWR | O_CLOEXEC)));
+ 	if (mFd == -1) return -1;
+ 	return 0;
+diff --git a/twrp.cpp b/twrp.cpp
+--- a/twrp.cpp
++++ b/twrp.cpp
+@@ -17,4 +17,6 @@
+ */
+
++#include <errno.h>
++#include <string.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -379,4 +381,32 @@
+ #endif
+
++	// Qualcomm's RTC may count from a device-specific epoch. Correct only
++	// the recovery wall clock, before the startup banner and backup names.
++	timespec now{};
++	const int64_t built = property_get_int64("ro.build.date.utc", 0);
++	if (clock_gettime(CLOCK_REALTIME, &now) == 0 && built >= 1577836800 &&
++	    now.tv_sec < built) {
++		int64_t corrected = built;
++		const char* source = "build time floor";
++		FILE* calibration = fopen("/j706f-rtc", "r");
++		if (calibration) {
++			long long rtc = 0, utc = 0;
++			if (fscanf(calibration, "%lld %lld", &rtc, &utc) == 2 &&
++			    rtc > 0 && rtc <= now.tv_sec && now.tv_sec < 1514764800 &&
++			    utc >= 1577836800 && utc <= built) {
++				const int64_t estimate = utc + (now.tv_sec - rtc);
++				if (estimate >= built && estimate - built < 10LL * 366 * 86400) {
++					corrected = estimate;
++					source = "calibrated RTC";
++				}
++			}
++			fclose(calibration);
++		}
++		now.tv_sec = corrected;
++		if (clock_settime(CLOCK_REALTIME, &now) != 0)
++			LOGERR("J706F: cannot set recovery clock: %s\n", strerror(errno));
++		else
++			LOGINFO("J706F: recovery clock from %s\n", source);
++	}
+ 	time_t StartupTime = time(NULL);
+ 	printf("Starting TWRP %s-%s on %s (pid %d)\n", TW_VERSION_STR, TW_GIT_REVISION, ctime(&StartupTime), getpid());
+diff --git a/data.cpp b/data.cpp
+--- a/data.cpp
++++ b/data.cpp
+@@ -754,5 +754,5 @@
+ 	mPersist.SetValue(TW_FORCE_DIGEST_CHECK_VAR, "0");
+ 	mPersist.SetValue(TW_USE_COMPRESSION_VAR, "0");
+-	mPersist.SetValue(TW_TIME_ZONE_VAR, "CST6CDT,M3.2.0,M11.1.0");
++	mPersist.SetValue(TW_TIME_ZONE_VAR, "KST-9");
+ 	mPersist.SetValue(TW_GUI_SORT_ORDER, "1");
+ 	mPersist.SetValue(TW_RM_RF_VAR, "0");
+@@ -763,7 +763,7 @@
+ 	mPersist.SetValue(TW_SWAP_SIZE, "0");
+ 	mPersist.SetValue(TW_SDPART_FILE_SYSTEM, "ext3");
+-	mPersist.SetValue(TW_TIME_ZONE_GUISEL, "CST6;CDT,M3.2.0,M11.1.0");
++	mPersist.SetValue(TW_TIME_ZONE_GUISEL, "JST-9;JSTDT");
+ 	mPersist.SetValue(TW_TIME_ZONE_GUIOFFSET, "0");
+-	mPersist.SetValue(TW_TIME_ZONE_GUIDST, "1");
++	mPersist.SetValue(TW_TIME_ZONE_GUIDST, "0");
+ 	mPersist.SetValue(TW_AUTO_REFLASHTWRP_VAR, "0");
+ #ifdef TW_NO_FLASH_CURRENT_TWRP

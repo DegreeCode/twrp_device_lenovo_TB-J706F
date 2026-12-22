@@ -32,7 +32,7 @@ grep -m1 'Starting TWRP' /tmp/recovery.log
 grep -q "Set page: 'main2'" /tmp/recovery.log
 health_pid=
 case "$(getprop ro.twrp.version)" in
-    *-J706F-beta1-[56789]*|*-J706F-beta1-10*)
+    *-J706F-beta1-[56789]*|*-J706F-beta1-1[01]*)
         test "$(getprop hwservicemanager.ready)" = true
         test "$(getprop init.svc.health-hal-2-1)" = running
         health_pid=$(getprop init.svc_debug_pid.health-hal-2-1)
