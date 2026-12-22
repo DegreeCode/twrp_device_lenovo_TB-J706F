@@ -206,6 +206,9 @@ def check(args, tmp):
         require(b'J706F: internal block devices protected' in recovery, 'missing internal write guard')
     if beta >= 2:
         require(b'J706F: requiring SHA-256 backup digests' in recovery, 'missing backup policy')
+    if beta >= 3:
+        require(b'J706F: raw restore size mismatch' in recovery and
+                b'J706F: missing or invalid raw restore digest' in recovery, 'missing restore policy')
     usb_otg = media or args.version in ('alpha5', 'alpha5-hal1')
     dynamic = usb_otg or args.version == 'alpha4'
     tools = ('lpdump', 'lpdumpd', 'servicemanager', 'fastbootd') if dynamic else ()
@@ -240,7 +243,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2'], default='beta1-2')
+    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3'], default='beta1-3')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:

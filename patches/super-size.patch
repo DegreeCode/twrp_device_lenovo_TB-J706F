@@ -56,17 +56,41 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 -		if (free_space - (32 * 1024 * 1024) < total_bytes) {
 +		if (free_space < total_bytes || free_space - total_bytes < 32ULL * 1024 * 1024) {
  			// We require an extra 32MB just in case
-@@ -3650,3 +3678,4 @@
+@@ -1374,2 +1402,17 @@
+ 				string Full_Filename = part_settings.Backup_Folder + "/" + part_settings.Part->Backup_FileName;
++				if (part_settings.Part->Backup_Method == BM_DD) {
++					struct stat st = {};
++					const auto bytes = part_settings.Part->IOCTL_Get_Block_Size();
++					if (!bytes || lstat(Full_Filename.c_str(), &st) != 0 ||
++					    !S_ISREG(st.st_mode) || st.st_size <= 0 ||
++					    static_cast<unsigned long long>(st.st_size) != bytes) {
++						LOGERR("J706F: raw restore size mismatch\n");
++						return false;
++					}
++					if (lstat((Full_Filename + ".sha2").c_str(), &st) != 0 ||
++					    !S_ISREG(st.st_mode) || !twrpDigestDriver::Check_Digest(Full_Filename)) {
++						LOGERR("J706F: missing or invalid raw restore digest\n");
++						return false;
++					}
++				}
+
+@@ -1379,3 +1422,4 @@
+
+-				if (check_digest > 0 && !twrpDigestDriver::Check_Digest(Full_Filename))
++				if (part_settings.Part->Backup_Method != BM_DD && check_digest > 0 &&
++				    !twrpDigestDriver::Check_Digest(Full_Filename))
+ 					return false;
+@@ -3650,3 +3694,4 @@
  	superPartition->Backup_Display_Name += ")";
 -	superPartition->Can_Flash_Img = true;
 +	superPartition->Can_Flash_Img = false;
 +	superPartition->Mount_Read_Only = true;
  	superPartition->Current_File_System = "emmc";
-@@ -3656,2 +3685,3 @@
+@@ -3656,2 +3701,3 @@
  	superPartition->Setup_Image();
 +	superPartition->Update_Size(false);
  	Add_Partition(superPartition);
-@@ -3705,24 +3735,4 @@
+@@ -3705,24 +3751,4 @@
  void TWPartitionManager::Unlock_Block_Partitions() {
 -	int fd, OFF = 0;
 -

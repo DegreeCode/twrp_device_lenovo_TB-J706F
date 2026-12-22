@@ -106,6 +106,7 @@ def main():
             "check.sh": (HERE / "check.sh").read_bytes(),
         }
         extra["backup.sh"] = (HERE / "backup.sh").read_bytes()
+        extra["restore.sh"] = (HERE / "restore.sh").read_bytes()
         if args.missing:
             extra["omit-misc"] = b"1"
         rd = tmp / "initrd.gz"
