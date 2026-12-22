@@ -1,10 +1,11 @@
 # A successful envelope check still must not run the updater.
 test ! -e /tmp/installed
 test ! -e /tmp/attempted
-for name in foreign mixed wipe duplicate compressed truncated corrupt badmeta missing valid; do
+for name in foreign incremental serial downgrade mixed wipe duplicate compressed truncated corrupt badmeta missing valid; do
     case "$name" in
         foreign) reason='OTA device mismatch';;
-        mixed|wipe|duplicate|missing) reason='unsupported OTA package layout';;
+        incremental|serial) reason='OTA requires installed device state';;
+        downgrade|mixed|wipe|duplicate|missing) reason='unsupported OTA package layout';;
         valid) reason='OTA envelope verified, installation disabled';;
         *) reason='invalid OTA payload';;
     esac

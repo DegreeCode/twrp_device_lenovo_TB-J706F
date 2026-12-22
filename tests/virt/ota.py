@@ -22,7 +22,7 @@ def packages(updater):
     fields = "ota-type=AB\npre-device=J706F\n"
     props = properties(data, metadata)
     for case in ("valid", "foreign", "mixed", "wipe", "duplicate", "compressed",
-                 "truncated", "corrupt", "badmeta", "missing"):
+                 "truncated", "corrupt", "badmeta", "missing", "incremental", "serial", "downgrade"):
         output = io.BytesIO()
         with zipfile.ZipFile(output, "w") as z:
             info = fields
@@ -30,6 +30,12 @@ def packages(updater):
                 info = fields.replace("J706F", "OTHER")
             if case == "wipe":
                 info += "ota-wipe=yes\n"
+            if case == "incremental":
+                info += "pre-build-incremental=some-other-build\n"
+            if case == "serial":
+                info += "serialno=synthetic\n"
+            if case == "downgrade":
+                info += "spl-downgrade=yes\n"
             if case == "duplicate":
                 info += "pre-device=J706F\n"
             z.writestr("META-INF/com/android/metadata", info)

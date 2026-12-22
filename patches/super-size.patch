@@ -690,7 +690,7 @@ diff --git a/twrpinstall/twinstall.cpp b/twrpinstall/twinstall.cpp
 +#include <openssl/sha.h>
  #include <ctype.h>
  #include <errno.h>
-@@ -239,4 +244,102 @@
+@@ -239,4 +244,106 @@
  }
 
 +namespace {
@@ -771,10 +771,14 @@ diff --git a/twrpinstall/twinstall.cpp b/twrpinstall/twinstall.cpp
 +		Fields info, properties;
 +		if (has_binary || !has_payload || !has_props || !has_metadata ||
 +		    !ReadOtaFields(zip, metadata, info) || info["ota-type"] != "AB" ||
-+		    info["ota-wipe"] == "yes" || info["ota-downgrade"] == "yes") {
++		    info.count("ota-wipe") || info.count("ota-downgrade") ||
++		    info.count("spl-downgrade") || info.count("retrofit-dynamic-partitions")) {
 +			LOGERR("J706F: unsupported OTA package layout\n");
 +		} else if (info["pre-device"] != "J706F") {
 +			LOGERR("J706F: OTA device mismatch\n");
++		} else if (info.count("pre-build") || info.count("pre-build-incremental") ||
++		           info.count("serialno")) {
++			LOGERR("J706F: OTA requires installed device state\n");
 +		} else if (!ReadOtaFields(zip, props, properties) ||
 +		           !CheckOtaPayload(package, payload, properties)) {
 +			LOGERR("J706F: invalid OTA payload\n");
@@ -793,7 +797,7 @@ diff --git a/twrpinstall/twinstall.cpp b/twrpinstall/twinstall.cpp
 +
  int TWinstall_zip(const char* path, int* wipe_cache, bool check_for_digest) {
  	int ret_val, zip_verify = 1, unmount_system = 1, reflashtwrp = 0;
-@@ -294,3 +397,8 @@
+@@ -294,3 +401,8 @@
  	if (!Zip) {
  		return INSTALL_CORRUPT;
 +	}
