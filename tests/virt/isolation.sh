@@ -10,3 +10,8 @@ for part in metadata userdata persist; do
     test "$(blockdev --getro /dev/block/by-name/$part)" = 1
 done
 echo 'PASS refused data, metadata and alternate partition names'
+timeout 20 j706f-fbe --status >/tmp/fbe-status
+cat /tmp/fbe-status
+grep -qx 'fscrypt_v2_parser=ready' /tmp/fbe-status
+grep -qx 'userdata_access=disabled' /tmp/fbe-status
+echo 'PASS FBE prerequisites without mounting private data'

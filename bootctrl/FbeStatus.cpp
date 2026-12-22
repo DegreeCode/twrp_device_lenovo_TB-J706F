@@ -1,0 +1,62 @@
+// Inspect recovery prerequisites without mounting data or requesting a key.
+#include <fscrypt/fscrypt.h>
+#include <fcntl.h>
+#include <linux/fs.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+static bool protectedBlock(const char* name) {
+    const auto path = std::string("/dev/block/by-name/") + name;
+    const int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat st{};
+    int ro = 0;
+    const bool ok = !fstat(fd, &st) && S_ISBLK(st.st_mode) &&
+                    !ioctl(fd, BLKROGET, &ro) && ro == 1;
+    close(fd);
+    return ok;
+}
+
+static bool isolated() {
+    if (!protectedBlock("userdata") || !protectedBlock("metadata") ||
+        !protectedBlock("persist")) return false;
+    FILE* mounts = fopen("/proc/self/mountinfo", "r");
+    if (!mounts) return false;
+    char line[4096];
+    bool clear = false;
+    while (fgets(line, sizeof(line), mounts)) {
+        char path[1024];
+        if (!strchr(line, '\n') || sscanf(line, "%*s %*s %*s %*s %1023s", path) != 1 ||
+            !strcmp(path, "/data") || !strcmp(path, "/metadata")) {
+            fclose(mounts);
+            return false;
+        }
+        clear = true;
+    }
+    const bool ok = clear && !ferror(mounts);
+    fclose(mounts);
+    return ok;
+}
+
+int main(int argc, char** argv) {
+    if (argc != 2 || strcmp(argv[1], "--status")) return 2;
+    if (!isolated()) {
+        fprintf(stderr, "J706F: storage isolation check failed\n");
+        return 1;
+    }
+    android::fscrypt::EncryptionOptions policy;
+    const bool parsed = android::fscrypt::ParseOptionsForApiLevel(
+        30, "aes-256-xts:aes-256-cts:v2", &policy) && policy.version == 2;
+    printf("fscrypt_v2_parser=%s\n", parsed ? "ready" : "unavailable");
+    printf("kernel_ext4_encryption=%s\n",
+           !access("/sys/fs/ext4/features/encryption", F_OK) ? "present" : "unknown");
+    printf("kernel_f2fs_encryption=%s\n",
+           !access("/sys/fs/f2fs/features/encryption", F_OK) ? "present" : "unknown");
+    puts("userdata_access=disabled");
+    return parsed ? 0 : 1;
+}

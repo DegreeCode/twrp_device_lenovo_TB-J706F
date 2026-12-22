@@ -33,3 +33,4 @@ ifneq ($(wildcard device/lenovo/J706F/prebuilt/j706f-rtc),)
 PRODUCT_COPY_FILES += \
     device/lenovo/J706F/prebuilt/j706f-rtc:recovery/root/j706f-rtc
 endif
+PRODUCT_PACKAGES += j706f-fbe
