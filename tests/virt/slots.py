@@ -42,3 +42,42 @@ def fixtures(slot, client):
         body[8192:8208] = b"synthetic-initrd"
         result[name + ".img"] = body
     return result
+
+
+def slot_ui(layout, target):
+    """Drive the existing button actions and observe the completion page in RAM."""
+    import xml.etree.ElementTree as ET
+
+    root = ET.fromstring(layout)
+    buttons = [
+        actions for actions in root.findall(".//button/actions")
+        if actions.find("action[.='tw_action=setbootslot']") is not None
+        and actions.find(f"action[.='tw_action_param={target}']") is not None
+    ]
+    if len(buttons) != 1:
+        raise ValueError("expected one slot button")
+    actions = buttons[0]
+    before = ET.Element("action", function="set")
+    before.text = "property.lab.slot.before=%tw_active_slot%"
+    actions.insert(0, before)
+    # Inject just the probes, preserving the original theme and its formatting.
+    start = b'<page name="main2">'
+    end = b'<page name="action_complete">'
+    if layout.count(start) != 1 or layout.count(end) != 1:
+        raise ValueError("missing recovery pages")
+    trigger = b"<action>" + ET.tostring(actions) + b"</action>"
+    observers = bytearray()
+    page = root.find(".//page[@name='action_complete']")
+    for text in page.findall("text"):
+        cond = text.find("condition[@var1='tw_operation_status']")
+        if cond is None:
+            continue
+        label = text.findtext("text").split("=")[0].removeprefix("{@")
+        if label not in ("failed", "successful"):
+            raise ValueError("unexpected completion label")
+        observer = ET.Element("action")
+        observer.append(cond)
+        result = ET.SubElement(observer, "action", function="set")
+        result.text = "property.lab.slot.result=%tw_active_slot%:%tw_operation_status%:" + label
+        observers.extend(ET.tostring(observer))
+    return layout.replace(start, start + trigger).replace(end, end + observers)

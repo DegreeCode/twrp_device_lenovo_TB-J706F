@@ -22,7 +22,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
 from build import entries
 from super import super_image
-from slots import fixtures
+from slots import fixtures, slot_ui
 
 
 def append(out, name, body, mode=0o100644):
@@ -79,6 +79,8 @@ def ramdisk(image, extra, peer):
                 if b"start health-hal-2-1" in action
             ]
             body = (HERE / "init.rc").read_bytes() + b"\n" + b"\n\n".join(health) + b"\n"
+        if name == "twres/landscape.xml" and "ui-target" in extra:
+            body = slot_ui(body, extra["ui-target"].decode())
         if name == "system/etc/recovery.fstab":
             body = (HERE / "recovery.fstab").read_bytes()
         out.extend(h[:54] + b"%08x" % len(body) + h[62:] + body)
@@ -108,7 +110,10 @@ def main():
     ap.add_argument("--client", type=Path, help="static ARM64 slot-client for fastbootd")
     ap.add_argument("--empty-target", action="store_true", help="omit inactive LP extents")
     ap.add_argument("--mock-lun", action="store_true", help="exercise the read-only UFS path on loop15")
+    ap.add_argument("--slot-ui", action="store_true", help="exercise the slot button and completion page")
     args = ap.parse_args()
+    if args.slot_ui and (not args.client or args.missing):
+        ap.error("--slot-ui needs --client and a complete partition map")
     if args.mock_lun and (not args.client or args.empty_target):
         ap.error("--mock-lun requires --client and populated slots")
     if args.empty_target and not args.client:
@@ -148,6 +153,8 @@ def main():
         if args.client:
             extra.update(fixtures(args.slot, args.client))
             extra["slot-test.sh"] = (HERE / "slot-test.sh").read_bytes()
+            if args.slot_ui:
+                extra["ui-target"] = b"B" if args.slot == "a" else b"A"
             if args.mock_lun:
                 extra["mock-lun"] = b"1"
             if args.empty_target:

@@ -249,6 +249,9 @@ def check(args, tmp):
             require(token in hal, 'missing slot guard ' + token.decode())
         for path in ('slot-client', 'slot-test.sh', 'gpt-initial', 'mock-lun'):
             require(path not in files, 'guest fixture in recovery ' + path)
+    if beta >= 7:
+        require('ui-target' not in files and b'property.lab.slot.' not in files['twres/landscape.xml'],
+                'guest slot UI probe in recovery')
     if beta >= 5:
         check_health(files)
         tools += (HEALTH_SERVICE, 'hwservicemanager')
@@ -277,7 +280,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5', 'beta1-6'], default='beta1-6')
+    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5', 'beta1-6', 'beta1-7'], default='beta1-7')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:

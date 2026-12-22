@@ -29,13 +29,40 @@ grep -m1 'Starting TWRP' /tmp/recovery.log
 grep -q "Set page: 'main2'" /tmp/recovery.log
 health_pid=
 case "$(getprop ro.twrp.version)" in
-    *-J706F-beta1-[56]*)
+    *-J706F-beta1-[567]*)
         test "$(getprop hwservicemanager.ready)" = true
         test "$(getprop init.svc.health-hal-2-1)" = running
         health_pid=$(getprop init.svc_debug_pid.health-hal-2-1)
         test -n "$health_pid"
         ;;
 esac
+if [ -e /ui-target ]; then
+    for i in $(seq 1 30); do
+        if [ -n "$(getprop lab.slot.result)" ]; then break; fi
+        sleep 1
+    done
+    target=$(cat /ui-target)
+    before=$(getprop lab.slot.before)
+    result=$(getprop lab.slot.result)
+    echo "Slot UI before=$before target=$target result=$result"
+    grep -q "Set page: 'action_complete'" /tmp/recovery.log
+    grep -q "Setting active slot $target" /tmp/recovery.log
+    test "_$(echo "$before" | tr AB ab)" = "$(getprop ro.boot.slot_suffix)"
+    if [ -e /mock-lun ] || [ -e /empty-target ]; then
+        test "$result" = "$before:1:failed"
+        cmp /gpt-initial /tmp/j706f-gpt
+        if [ -e /mock-lun ]; then cmp /gpt-initial /tmp/mock-lun; fi
+        echo 'PASS slot UI reported failure and kept the original slot'
+    else
+        test "$result" = "$target:0:successful"
+        cmp /gpt-switched /tmp/j706f-gpt
+        echo 'PASS slot UI reported success and selected the target'
+    fi
+    sha256sum -c /tmp/before
+    touch /tmp/passed
+    echo 'LAB PASS'
+    exit 0
+fi
 timeout 20 twrp cmd "echo ready >/tmp/probe"
 test "$(cat /tmp/probe)" = ready
 test "$(wc -l </tmp/before)" = 14
