@@ -1,0 +1,2 @@
+/dev/block/by-name/boot /boot emmc defaults slotselect,backup=1,flashimg=0
+/dev/block/loop2 /external_sd ext4 noatime wait,storage,settingsstorage,removable

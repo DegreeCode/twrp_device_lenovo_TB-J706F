@@ -11,7 +11,7 @@ The Alpha 5 media build mounted FAT32, exFAT, and NTFS images in RAM. All three 
 
 ## Write protection
 
-- [ ] Verify write protection with disposable media. The test filesystems stayed mounted read-only and their hashes matched. TWRP cleared the block-level read-only flags on the loop devices during startup. Check this behavior before relying on block-level protection.
+- [ ] Verify write protection with disposable media. Media2 preserves the read-only flag in the ARM64 guest and a write attempt fails. Repeat the check with physical media before relying on hardware write protection.
 
 ## Hands-on checks
 
