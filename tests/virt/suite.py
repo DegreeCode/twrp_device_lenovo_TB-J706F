@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Run the diskless J706F recovery matrix and retain per-guest evidence.
+
+Build slot-client.c and io-fault.c as static ARM64 Linux executables first.
+Use the same trusted kernel and sideload peer as run.py.
+"""
+
+import argparse
+import hashlib
+import json
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+COMMON = (
+    "PASS protected 15 internal devices",
+    "PASS persist rejected writes",
+    "PASS Health HAL started automatically and stayed running",
+)
+FULL = COMMON + (
+    "PASS insufficient space refused before backup",
+    "PASS full disk during backup",
+    "PASS boot and recovery SHA-256 backups",
+    "PASS rejected interrupted-set",
+    "PASS rejected missing-digest",
+    "PASS rejected corrupt-backup",
+    "PASS rejected truncated-backup",
+    "PASS TWRP restored exact boot image",
+    "PASS malformed ZIP rejected",
+    "PASS failing updater produced no success marker",
+    "PASS local ZIP updater ran once",
+    "PASS malformed sideload rejected",
+    "PASS mock USB sideload",
+)
+
+
+def cases(helper):
+    for slot, other in (("a", "b"), ("b", "a")):
+        yield slot, ["--slot", slot], FULL + (f"PASS fastbootd {slot} -> {other} -> {slot}",)
+    for case, option, reason in (
+        ("protected", "--mock-lun", "read-only-HAL"),
+        ("empty", "--empty-target", "empty-logical-partitions"),
+    ):
+        yield case, [option], FULL + (f"PASS refused {reason}",)
+        yield "ui-" + case, [option, "--slot-ui"], (
+            "Slot UI before=A target=B result=A:1:failed",
+            "PASS slot UI reported failure",
+        )
+    for slot, other in (("A", "B"), ("B", "A")):
+        yield "ui-" + slot.lower(), ["--slot", slot.lower(), "--slot-ui"], (
+            f"Slot UI before={slot} target={other} result={other}:0:successful",
+            "PASS slot UI reported success",
+        )
+    yield "io", ["--io-fault", helper], COMMON + (
+        "PASS interrupted backup",
+        "PASS interrupted restore",
+        "PASS backup and restore retry",
+    )
+    for name, flag in (("misc", "--missing"), ("persist", "--missing-persist")):
+        yield "missing-" + name, [flag], (
+            "J706F: cannot protect " + name,
+            "PASS refused incomplete partition map",
+        )
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("image", type=Path)
+    for name in ("kernel", "peer", "client", "io-fault", "out"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--jobs", type=int, choices=(1, 2), default=1)
+    args = parser.parse_args()
+    inputs = {k: digest(v) for k, v in vars(args).items() if k not in ("jobs", "out")}
+    version = re.search(r"^TW_DEVICE_VERSION\s*:=\s*(\S+)$",
+                        (HERE.parents[1] / "BoardConfig.mk").read_text(), re.M)[1]
+    args.out.mkdir(parents=True, exist_ok=False)
+    cmd = [sys.executable, "-B", HERE / "run.py", args.image, "--kernel", args.kernel,
+           "--peer", args.peer, "--client", args.client]
+
+    def run(case):
+        name, flags, checks = case
+        folder = args.out / name
+        with (args.out / (name + ".log")).open("xb") as log:
+            proc = subprocess.run(cmd + ["--out", folder] + flags, stdout=log,
+                                  stderr=subprocess.STDOUT, check=False)
+        console = folder / "console.log"
+        text = console.read_text(errors="replace") if console.exists() else ""
+        missing = [marker for marker in checks if marker not in text]
+        if not any(line.startswith("Starting TWRP ") and version in line
+                   for line in text.splitlines()):
+            missing.append(version)
+        ok = proc.returncode == 0 and not missing and "LAB PASS" in text.splitlines()
+        print(name, "PASS" if ok else "FAIL", flush=True)
+        return name, {"passed": ok, "returncode": proc.returncode, "missing": missing}
+
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        results = dict(pool.map(run, cases(args.io_fault)))
+    report = {"version": version, "sha256": inputs, "cases": results}
+    (args.out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
+    if not all(case["passed"] for case in results.values()):
+        raise SystemExit("guest failure, see " + str(args.out))
+
+
+if __name__ == "__main__":
+    main()

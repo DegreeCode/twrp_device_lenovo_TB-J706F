@@ -14,6 +14,7 @@ if [ -f /omit-misc ] || [ -f /omit-persist ]; then
         if grep -q 'Failing out of recovery due to problem with fstab' /tmp/recovery.log; then break; fi
         sleep 1
     done
+    grep -m1 "Starting TWRP" /tmp/recovery.log
     grep -m1 "J706F: cannot protect $missing" /tmp/recovery.log
     grep -m1 'Failing out of recovery due to problem with fstab' /tmp/recovery.log
     if grep -q "Set page: 'main2'" /tmp/recovery.log; then exit 1; fi
@@ -31,7 +32,7 @@ grep -m1 'Starting TWRP' /tmp/recovery.log
 grep -q "Set page: 'main2'" /tmp/recovery.log
 health_pid=
 case "$(getprop ro.twrp.version)" in
-    *-J706F-beta1-[56789]*)
+    *-J706F-beta1-[56789]*|*-J706F-beta1-10*)
         test "$(getprop hwservicemanager.ready)" = true
         test "$(getprop init.svc.health-hal-2-1)" = running
         health_pid=$(getprop init.svc_debug_pid.health-hal-2-1)
