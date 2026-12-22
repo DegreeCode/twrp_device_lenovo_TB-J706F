@@ -173,6 +173,7 @@ def main():
         }
         if args.media:
             extra["media.sh"] = (HERE / "media.sh").read_bytes()
+            extra["hotplug.sh"] = (HERE / "hotplug.sh").read_bytes()
             extra["parts.sh"] = (HERE.parents[1] / "tools/j706f-parts.sh").read_bytes()
             extra["media-kind"] = args.media.encode()
         extra["backup.sh"] = (HERE / "backup.sh").read_bytes()

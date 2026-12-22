@@ -44,3 +44,4 @@ cp /tmp/first "$parts/part-aaaa"
 sh /parts.sh join "$parts" /tmp/rebuilt
 cmp /tmp/rebuilt "$target"
 echo "PASS $fs split backup, missing and damaged chunks, exact reassembly"
+. /hotplug.sh
