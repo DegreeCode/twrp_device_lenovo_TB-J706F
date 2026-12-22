@@ -2,7 +2,8 @@
 """Run the diskless J706F recovery matrix and retain per-guest evidence.
 
 Build slot-client.c and io-fault.c as static ARM64 Linux executables first.
-Use the same trusted kernel and sideload peer as run.py.
+Use the same trusted kernel and sideload peer as run.py. The media cases
+require mformat, mkfs.exfat and mkntfs on the host PATH.
 """
 
 import argparse
@@ -17,6 +18,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 COMMON = (
     "PASS protected 15 internal devices",
+    "PASS all 15 internal devices stayed read-only",
     "PASS persist rejected writes",
     "PASS Health HAL started automatically and stayed running",
 )
@@ -35,6 +37,8 @@ FULL = COMMON + (
     "PASS rejected corrupt-backup",
     "PASS rejected truncated-backup",
     "PASS TWRP restored exact boot image",
+    "PASS read-only OTA incremental",
+    "PASS read-only OTA downgrade",
     "PASS read-only OTA valid",
     "PASS sideload OTA inspected without application",
     "PASS malformed ZIP rejected",
@@ -46,6 +50,16 @@ FULL = COMMON + (
 
 
 def cases(helper):
+    for kind in ("fat32", "exfat", "ntfs"):
+        yield "media-" + kind, ["--media", kind], COMMON + (
+            "external backup and RAM restore",
+            "split backup, missing and damaged chunks, exact reassembly",
+            "PASS detached medium unavailable",
+            "PASS remounted medium and verified backup",
+        )
+    yield "super", ["--super-test"], COMMON + (
+        "PASS both super metadata slots", "PASS super round trip",
+    )
     for slot, other in (("a", "b"), ("b", "a")):
         yield slot, ["--slot", slot], FULL + (f"PASS fastbootd {slot} -> {other} -> {slot}",)
     for case, option, reason in (
@@ -87,8 +101,15 @@ def main():
     for name in ("kernel", "peer", "client", "io-fault", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--jobs", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--only", action="append", help="repeat a named case in a fresh directory")
     args = parser.parse_args()
-    inputs = {k: digest(v) for k, v in vars(args).items() if k not in ("jobs", "out")}
+    selected = list(cases(args.io_fault))
+    if args.only:
+        unknown = set(args.only) - {case[0] for case in selected}
+        if unknown:
+            parser.error("unknown case(s): " + ", ".join(sorted(unknown)))
+        selected = [case for case in selected if case[0] in args.only]
+    inputs = {k: digest(v) for k, v in vars(args).items() if k not in ("jobs", "out", "only")}
     version = re.search(r"^TW_DEVICE_VERSION\s*:=\s*(\S+)$",
                         (HERE.parents[1] / "BoardConfig.mk").read_text(), re.M)[1]
     args.out.mkdir(parents=True, exist_ok=False)
@@ -112,7 +133,7 @@ def main():
         return name, {"passed": ok, "returncode": proc.returncode, "missing": missing}
 
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        results = dict(pool.map(run, cases(args.io_fault)))
+        results = dict(pool.map(run, selected))
     report = {"version": version, "sha256": inputs, "cases": results}
     (args.out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
     if not all(case["passed"] for case in results.values()):
