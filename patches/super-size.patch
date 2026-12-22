@@ -125,3 +125,24 @@ diff --git a/partition.cpp b/partition.cpp
 -			if (mount(Actual_Block_Device.c_str(), Mount_Point.c_str(), "vfat", 0, NULL) != 0) {
 +			if (mount(Actual_Block_Device.c_str(), Mount_Point.c_str(), "vfat", flags, NULL) != 0) {
  				if (Display_Error)
+diff --git a/openrecoveryscript.cpp b/openrecoveryscript.cpp
+--- a/openrecoveryscript.cpp
++++ b/openrecoveryscript.cpp
+@@ -382,5 +382,2 @@
+
+-				int wipe_cache = 0;
+-				string result;
+-
+ 				gui_msg("start_sideload=Starting ADB sideload feature...");
+@@ -393,8 +390,5 @@
+ 					ret_val = 1; // failure
+-				} else if (TWinstall_zip(FUSE_SIDELOAD_HOST_PATHNAME, &wipe_cache) == 0) {
+-					if (wipe_cache)
+-						PartitionManager.Wipe_By_Path("/cache");
+-				} else {
+-					ret_val = 1; // failure
+-				}
++				}
++				// The minadbd callback already ran TWinstall_zip before FUSE teardown.
++				LOGINFO("J706F: sideload install result=%d\n", ret_val);
+ 				PartitionManager.Unlock_Block_Partitions();

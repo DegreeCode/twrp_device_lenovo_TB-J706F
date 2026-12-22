@@ -54,6 +54,7 @@ echo "PASS active slot $slot and four read-only logical partitions"
 cd /
 . /backup.sh
 . /restore.sh
+. /zip.sh
 sha256sum -c /tmp/before
 touch /tmp/passed
 echo 'LAB PASS'

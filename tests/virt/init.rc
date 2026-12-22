@@ -8,3 +8,8 @@ service lab /system/bin/sh /check.sh
     disabled
     oneshot
     seclabel u:r:recovery:s0
+
+# The diskless VM has no USB controller. A guest-only minadbd supplies
+# the sideload-host block stream to the real FUSE provider.
+on property:sys.usb.config=*
+    setprop sys.usb.state ${sys.usb.config}

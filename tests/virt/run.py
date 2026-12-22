@@ -10,10 +10,12 @@ devices are passed to the VM. The supplied kernel and image must be trusted.
 import argparse
 import gzip
 import hashlib
+import io
 import struct
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -31,7 +33,19 @@ def append(out, name, body, mode=0o100644):
     out.extend(bytes(-len(out) % 4))
 
 
-def ramdisk(image, extra):
+def package():
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w", compression=zipfile.ZIP_STORED) as z:
+        # Force the block provider to fetch more than the first block.
+        z.writestr("padding", bytes(150000))
+        z.writestr(
+            "META-INF/com/google/android/update-binary",
+            (HERE / "updater.sh").read_bytes(),
+        )
+    return data.getvalue()
+
+
+def ramdisk(image, extra, peer):
     with image.open("rb") as f:
         header = f.read(4096)
         if header[:8] != b"ANDROID!" or struct.unpack_from("<II", header, 36) != (
@@ -50,6 +64,10 @@ def ramdisk(image, extra):
             break
         if name == "system/bin/recovery":
             original = hashlib.sha256(body).digest()
+        if name == "system/bin/minadbd":
+            if b"/tmp/lab.trace" in body or b"/tmp/lab.trace" not in peer:
+                raise ValueError("expected a stock minadbd and a distinct test peer")
+            body = peer
         if name == "prop.default":
             body += b"\nro.vndk.version=31\nsys.use_memfd=true\n"
         if name == "init.recovery.qcom.rc":
@@ -74,6 +92,9 @@ def main():
     ap.add_argument("--kernel", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--slot", choices=["a", "b"], default="a")
+    ap.add_argument(
+        "--peer", type=Path, required=True, help="guest-only minadbd from build-peer.sh"
+    )
     ap.add_argument(
         "--missing", action="store_true", help="test refusal with no misc device"
     )
@@ -107,10 +128,13 @@ def main():
         }
         extra["backup.sh"] = (HERE / "backup.sh").read_bytes()
         extra["restore.sh"] = (HERE / "restore.sh").read_bytes()
+        extra["zip.sh"] = (HERE / "zip.sh").read_bytes()
+        extra["good.zip"] = extra["fail.zip"] = package()
+        extra["bad.zip"] = extra["good.zip"][:-32]
         if args.missing:
             extra["omit-misc"] = b"1"
         rd = tmp / "initrd.gz"
-        rd.write_bytes(ramdisk(args.image, extra))
+        rd.write_bytes(ramdisk(args.image, extra, args.peer.read_bytes()))
         base = [
             "qemu-system-aarch64",
             "-nodefaults",
