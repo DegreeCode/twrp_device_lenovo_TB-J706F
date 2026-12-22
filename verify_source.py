@@ -73,7 +73,7 @@ def check_alpha3(files):
     print('Verified landscape theme and both GT7386 configuration paths.')
 
 
-def check_dynamic_partitions(files, usb_otg):
+def check_dynamic_partitions(files, usb_otg, media):
     require(b'ro.boot.dynamic_partitions=true\n' in files['prop.default'], 'dynamic partitions')
     require(b'service lpdumpd /system/bin/lpdumpd' in files['system/etc/init/lpdumpd.rc'],
             'lpdump binder service')
@@ -82,17 +82,22 @@ def check_dynamic_partitions(files, usb_otg):
             b'service servicemanager /system/bin/servicemanager' in manager,
             'automatic Binder service manager startup')
     fstab = files['system/etc/recovery.fstab']
-    if usb_otg:
+    if media:
         require(fstab == (ROOT / 'recovery/recovery.fstab').read_bytes(), 'recovery fstab')
+        require('system/bin/exfat-fuse' not in files, 'expected the kernel exFAT driver')
+    elif usb_otg:
+        require(hashlib.sha256(fstab).hexdigest() ==
+                '4f3db4b89370fa889a4c7365615a693a7265691c722747f27fd0544a206dc340',
+                'Alpha 5 recovery fstab')
     else:
         require(hashlib.sha256(fstab).hexdigest() ==
                 'be938d0e8515a27e661a31d3f995b749aae994fa18f7614da1d1e9d947d90638',
                 'Alpha 4 recovery fstab')
-    check_partition_map(fstab.decode(), usb_otg)
+    check_partition_map(fstab.decode(), usb_otg, media)
     print('Verified active-slot fstab, logical mount policy, lpdump and fastbootd.')
 
 
-def check_partition_map(text, usb_otg=False):
+def check_partition_map(text, usb_otg=False, media=False):
     logical = {'system', 'system_ext', 'vendor', 'product'}
     physical = {'boot', 'recovery', 'dtbo', 'vbmeta', 'vbmeta_system'}
     seen = set()
@@ -102,12 +107,14 @@ def check_partition_map(text, usb_otg=False):
             continue
         if usb_otg and fields[0].startswith('/devices/'):
             device, mount, fs, options, flags = fields
-            name = 'usb-otg'
-            require(device == '/devices/platform/soc/a600000.ssusb/a600000.dwc3/xhci-hcd.0.auto*'
-                    and mount == '/usb-otg' and fs == 'vfat', 'USB host controller')
+            hosts = {'/devices/platform/soc/a600000.ssusb/a600000.dwc3/xhci-hcd.0.auto*': '/usb-otg'}
+            if media:
+                hosts['/devices/platform/soc/8804000.sdhci/mmc_host/mmc0/*'] = '/external_sd'
+            require(hosts.get(device) == mount and fs == 'vfat', 'unexpected removable host')
+            name = mount.removeprefix('/')
             require(options == 'ro,nosuid,nodev' and
                     flags == 'wait,removable,storage,backup=0,wipeingui=0,canbewiped=0',
-                    'USB OTG mount policy')
+                    'removable mount policy')
         elif fields[0] in logical:
             name, mount, fs, options, flags = fields
             require(mount == '/' + name and fs == 'ext4', name)
@@ -117,7 +124,7 @@ def check_partition_map(text, usb_otg=False):
         else:
             mount, fs, device, flags = fields
             name = mount.removeprefix('/')
-            if name == 'external_sd':
+            if name == 'external_sd' and not media:
                 require(fs == 'vfat' and device == '/dev/block/mmcblk1p1'
                         and 'fsflags=ro,' in flags, 'microSD')
             else:
@@ -186,11 +193,14 @@ def check(args, tmp):
         check_alpha3(files)
     else:
         require(files.get('twres/portrait.xml'), 'Alpha 2 portrait layout')
-    usb_otg = args.version in ('alpha5', 'alpha5-hal1')
+    media = args.version == 'alpha5-media1'
+    usb_otg = media or args.version in ('alpha5', 'alpha5-hal1')
     dynamic = usb_otg or args.version == 'alpha4'
     tools = ('lpdump', 'lpdumpd', 'servicemanager', 'fastbootd') if dynamic else ()
     extra_paths = ()
-    if args.version == 'alpha5-hal1':
+    if media:
+        tools += ('mount.ntfs',)
+    if media or args.version == 'alpha5-hal1':
         check_boot_control(files, tmp / 'elf')
         tools += ('android.hardware.boot@1.2-service',)
         extra_paths = (BOOT_HAL,)
@@ -206,7 +216,7 @@ def check(args, tmp):
                 '6010e65174aef1ccb13f906ff92e694b0009309e6e13b73e39dbf95c3e99bd0a',
                 'Alpha 2-4 USB init')
     if dynamic:
-        check_dynamic_partitions(files, usb_otg=usb_otg)
+        check_dynamic_partitions(files, usb_otg, media)
     else:
         require(hashlib.sha256(files['system/etc/recovery.fstab']).hexdigest() ==
                 'a25cc17bd3fd45636a56314faddd878c8ebd88d7dcc4fe38cafc279e6e316fb9',
@@ -218,7 +228,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1'], default='alpha5-hal1')
+    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1'], default='alpha5-media1')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:

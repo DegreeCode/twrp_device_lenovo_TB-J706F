@@ -7,3 +7,13 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 +	superPartition->Update_Size(false);
  	Add_Partition(superPartition);
  	PartitionManager.Output_Partition(superPartition);
+diff --git a/partition.cpp b/partition.cpp
+--- a/partition.cpp
++++ b/partition.cpp
+@@ -1694,5 +1694,5 @@ bool TWPartition::Mount(bool Display_Error) {
+ #ifdef TW_NO_EXFAT_FUSE
+ 		if (Current_File_System == "exfat") {
+ 			LOGINFO("Mounting exfat failed, trying vfat...\n");
+-			if (mount(Actual_Block_Device.c_str(), Mount_Point.c_str(), "vfat", 0, NULL) != 0) {
++			if (mount(Actual_Block_Device.c_str(), Mount_Point.c_str(), "vfat", flags, NULL) != 0) {
+ 				if (Display_Error)
