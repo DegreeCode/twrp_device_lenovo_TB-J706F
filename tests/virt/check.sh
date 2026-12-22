@@ -39,6 +39,29 @@ case "$(getprop ro.twrp.version)" in
         test -n "$health_pid"
         ;;
 esac
+if [ -f /image-probe.sh ]; then
+    for i in $(seq 1 80); do
+        if [ "$(getprop lab.image.done)" = 1 ]; then break; fi
+        sleep 1
+    done
+    test "$(getprop lab.image.done)" = 1
+    test "$(wc -l </tmp/image-results)" = 8
+    n=0
+    for case in recovery both short sparse overflow nodigest changed; do
+        n=$((n+1))
+        test "$(getprop lab.image.$case)" = 1
+        sed -n "${n}p" /tmp/image-results | cmp - /tmp/initial-target
+        echo "PASS rejected image $case"
+    done
+    test "$(getprop lab.image.valid)" = 0
+    cmp /tmp/j706f-lab/boot.img /tmp/j706f-lab/candidate.img
+    test "$(blockdev --getro /dev/block/by-name/boot_a)" = 1
+    sha256sum -c /tmp/before
+    echo 'PASS valid image staged in RAM only'
+    touch /tmp/passed
+    echo 'LAB PASS'
+    exit 0
+fi
 if [ -e /ui-target ]; then
     for i in $(seq 1 30); do
         if [ -n "$(getprop lab.slot.result)" ]; then break; fi

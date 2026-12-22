@@ -8,6 +8,8 @@
 #include <sys/vfs.h>
 #include <unistd.h>
 
+#include <cstdint>
+#include <vector>
 #include <cstring>
 #include <string>
 
@@ -107,4 +109,65 @@ inline bool matchesBoot(const std::string& folder, int source) {
     close(fd);
     return ok;
 }
+// Check the v2 layout used by ROW boot images. Reject sparse, truncated,
+// recovery and out-of-bounds inputs. This is a format check, not AVB.
+inline bool validBoot(const unsigned char* data, size_t size) {
+    constexpr size_t page = 4096;
+    if (size < page || memcmp(data, "ANDROID!", 8)) return false;
+    auto word = [&](size_t at) {
+        uint32_t v;
+        memcpy(&v, data + at, sizeof(v));
+        return v;
+    };
+    if (word(36) != page || word(40) != 2 || word(1644) != 1660 ||
+        word(24) || word(1632) || word(1636) || word(1640) ||
+        word(12) != 0x8000 || word(20) != 0x1000000 ||
+        word(32) != 0x100 || word(1652) != 0x1f00000 || word(1656)) return false;
+    uint64_t end = page;
+    for (uint64_t length : {word(8), word(16), word(1648)}) {
+        if (!length) return false;
+        end += (length + page - 1) & ~uint64_t(page - 1);
+    }
+    return end <= size;
+}
+
+inline bool stageBoot(const std::string& path, const std::string& name,
+                      const std::string& device) {
+    if (!lab() || path != "/tmp/j706f-lab" || name != "candidate.img") return false;
+    const auto image = path + "/" + name;
+    int fd = open(image.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat st{};
+    std::vector<unsigned char> data(kBootBytes);
+    bool ok = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size == kBootBytes &&
+              TEMP_FAILURE_RETRY(read(fd, data.data(), data.size())) == kBootBytes;
+    close(fd);
+    if (!ok || !validBoot(data.data(), data.size())) return false;
+
+    // Only stage the bytes that were checked. Never use the selected block
+    // device as a destination, even if the source or sidecar changes.
+    unsigned char digest[SHA256_DIGEST_LENGTH];
+    SHA256(data.data(), data.size(), digest);
+    std::string expected;
+    constexpr char hex[] = "0123456789abcdef";
+    for (auto b : digest) {
+        expected += hex[b >> 4];
+        expected += hex[b & 15];
+    }
+    expected += "  " + name + "\n";
+    fd = open((image + ".sha2").c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return false;
+    char sidecar[128];
+    ok = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size == off_t(expected.size()) &&
+         TEMP_FAILURE_RETRY(read(fd, sidecar, sizeof(sidecar))) == ssize_t(expected.size()) &&
+         !memcmp(sidecar, expected.data(), expected.size());
+    close(fd);
+    if (!ok) return false;
+
+    fd = openBootTarget("/boot", device);
+    if (fd < 0) return false;
+    ok = TEMP_FAILURE_RETRY(write(fd, data.data(), data.size())) == kBootBytes && !fsync(fd);
+    return close(fd) == 0 && ok;
+}
+
 }  // namespace j706f

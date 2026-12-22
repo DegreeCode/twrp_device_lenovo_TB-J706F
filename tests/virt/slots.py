@@ -38,6 +38,10 @@ def fixtures(slot, client):
     for name in ("boot_a", "boot_b", "recovery_a", "recovery_b"):
         body = bytearray(3 * 4096)
         struct.pack_into("<8s8I I", body, 0, b"ANDROID!", 16, 0, 16, 0, 0, 0, 0, 4096, 2)
+        struct.pack_into("<III", body, 12, 0x8000, 16, 0x1000000)
+        struct.pack_into("<I", body, 32, 0x100)
+        struct.pack_into("<IIQ", body, 1644, 1660, 16, 0x1f00000)
+        body.extend(b"synthetic-dtb".ljust(16))
         body[4096:4112] = name.encode().ljust(16)
         body[8192:8208] = b"synthetic-initrd"
         result[name + ".img"] = body

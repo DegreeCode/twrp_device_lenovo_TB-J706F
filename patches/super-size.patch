@@ -160,7 +160,99 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 +				    !twrpDigestDriver::Check_Digest(Full_Filename))
  					return false;
  				part_settings.partition_count++;
-@@ -3293,11 +3368,11 @@
+@@ -2997,83 +3072,16 @@
+
+ bool TWPartitionManager::Flash_Image(string& path, string& filename) {
+-	twrpRepacker repacker;
+-	int partition_count = 0;
+-	TWPartition* flash_part = NULL;
+-	string Flash_List, flash_path, full_filename;
+-	size_t start_pos = 0, end_pos = 0;
+-
+-	full_filename = path + "/" + filename;
+-
+-	gui_msg("image_flash_start=[IMAGE FLASH STARTED]");
+-	gui_msg(Msg("img_to_flash=Image to flash: '{1}'")(full_filename));
+-
+-	if (!TWFunc::Path_Exists(full_filename)) {
+-		if (!Mount_By_Path(full_filename, true)) {
+-			return false;
+-		}
+-		if (!TWFunc::Path_Exists(full_filename)) {
+-			gui_msg(Msg(msg::kError, "unable_to_locate=Unable to locate {1}.")(full_filename));
+-			return false;
+-		}
+-	}
+-
+-	DataManager::GetValue("tw_flash_partition", Flash_List);
+-	Repack_Type repack = REPLACE_NONE;
+-	if (Flash_List == "/repack_ramdisk;") {
+-		repack = REPLACE_RAMDISK;
+-	} else if (Flash_List == "/repack_kernel;") {
+-		repack = REPLACE_KERNEL;
+-	}
+-	if (repack != REPLACE_NONE) {
+-		Repack_Options_struct Repack_Options;
+-		Repack_Options.Type = repack;
+-		Repack_Options.Disable_Verity = false;
+-		Repack_Options.Disable_Force_Encrypt = false;
+-		Repack_Options.Backup_First = DataManager::GetIntValue("tw_repack_backup_first") != 0;
+-		return repacker.Repack_Image_And_Flash(full_filename, Repack_Options);
+-	}
+-	PartitionSettings part_settings;
+-	part_settings.Backup_Folder = path;
+-	unsigned long long total_bytes = TWFunc::Get_File_Size(full_filename);
+-	ProgressTracking progress(total_bytes);
+-	part_settings.progress = &progress;
+-	part_settings.adbbackup = false;
+-	part_settings.PM_Method = PM_RESTORE;
+-	gui_msg("calc_restore=Calculating restore details...");
+-	if (!Flash_List.empty()) {
+-		end_pos = Flash_List.find(";", start_pos);
+-		while (end_pos != string::npos && start_pos < Flash_List.size()) {
+-			flash_path = Flash_List.substr(start_pos, end_pos - start_pos);
+-			flash_part = Find_Partition_By_Path(flash_path);
+-			if (flash_part != NULL) {
+-				partition_count++;
+-				if (partition_count > 1) {
+-					gui_err("too_many_flash=Too many partitions selected for flashing.");
+-					return false;
+-				}
+-			} else {
+-				gui_msg(Msg(msg::kError, "flash_unable_locate=Unable to locate '{1}' partition for flashing.")(flash_path));
+-				return false;
+-			}
+-			start_pos = end_pos + 1;
+-			end_pos = Flash_List.find(";", start_pos);
+-		}
+-	}
+-
+-	if (partition_count == 0) {
+-		gui_err("no_part_flash=No partitions selected for flashing.");
++	// No flash, sparse conversion or repacking on physical devices.
++	if (!j706f::lab() || DataManager::GetStrValue("tw_flash_partition") != "/boot;" ||
++	    DataManager::GetIntValue("tw_flash_both_slots") != 0) {
++		LOGERR("J706F: image operation denied\n");
+ 		return false;
+ 	}
+-
+-	DataManager::SetProgress(0.0);
+-	if (flash_part) {
+-		flash_part->Backup_FileName = filename;
+-		if (!flash_part->Flash_Image(&part_settings))
+-			return false;
+-	} else {
+-		gui_err("invalid_flash=Invalid flash partition specified.");
++	auto* boot = Find_Partition_By_Path("/boot");
++	if (!boot || !j706f::stageBoot(path, filename, boot->Actual_Block_Device)) {
++		LOGERR("J706F: invalid RAM boot candidate\n");
+ 		return false;
+ 	}
+-	gui_highlight("flash_done=IMAGE FLASH COMPLETED]");
++	LOGINFO("J706F: staged boot image in RAM only\n");
+ 	return true;
+ }
+@@ -3293,11 +3301,11 @@
  }
 
 -void TWPartitionManager::Set_Active_Slot(const string& Slot) {
@@ -175,7 +267,7 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 +		return true;
  	LOGINFO("Setting active slot %s\n", Slot.c_str());
  #ifdef AB_OTA_UPDATER
-@@ -3306,13 +3381,16 @@
+@@ -3306,13 +3314,16 @@
  		if (module == nullptr) {
  			LOGERR("Error getting bootctrl module.\n");
 +			return false;
@@ -194,7 +286,7 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 +			}
  		}
  		DataManager::SetValue("tw_active_slot", Slot); // Doing this outside of this if block may result in a seg fault because the DataManager may not be ready yet
-@@ -3320,8 +3398,10 @@
+@@ -3320,8 +3331,10 @@
  #else
  	LOGERR("Boot slot feature not present\n");
 +	return false;
@@ -205,7 +297,7 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 +	return true;
  }
  string TWPartitionManager::Get_Active_Slot_Suffix() {
-@@ -3649,5 +3729,6 @@
+@@ -3649,5 +3662,6 @@
  	}
  	superPartition->Backup_Display_Name += ")";
 -	superPartition->Can_Flash_Img = true;
@@ -213,13 +305,13 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 +	superPartition->Mount_Read_Only = true;
  	superPartition->Current_File_System = "emmc";
  	superPartition->Can_Be_Backed_Up = true;
-@@ -3655,4 +3736,5 @@
+@@ -3655,4 +3669,5 @@
  	superPartition->Is_SubPartition = false;
  	superPartition->Setup_Image();
 +	superPartition->Update_Size(false);
  	Add_Partition(superPartition);
  	PartitionManager.Output_Partition(superPartition);
-@@ -3704,26 +3786,6 @@
+@@ -3704,26 +3719,6 @@
 
  void TWPartitionManager::Unlock_Block_Partitions() {
 -	int fd, OFF = 0;
@@ -371,6 +463,51 @@ diff --git a/partition.cpp b/partition.cpp
 +		LOGERR("J706F: raw restore interrupted. Target may be incomplete: %s\n", destfn.c_str());
  	return ret;
  }
+@@ -3297,42 +3330,6 @@
+ }
+
+-bool TWPartition::Flash_Image(PartitionSettings *part_settings) {
+-	string Restore_File_System, full_filename;
+-
+-	full_filename = part_settings->Backup_Folder + "/" + Backup_FileName;
+-
+-	LOGINFO("Image filename is: %s\n", Backup_FileName.c_str());
+-
+-	if (Backup_Method == BM_FILES) {
+-		LOGERR("Cannot flash images to file systems\n");
+-		return false;
+-	} else if (!Can_Flash_Img) {
+-		LOGERR("Cannot flash images to partitions %s\n", Display_Name.c_str());
+-		return false;
+-	} else {
+-		if (!Find_Partition_Size()) {
+-			LOGERR("Unable to find partition size for '%s'\n", Mount_Point.c_str());
+-			return false;
+-		}
+-		unsigned long long image_size = TWFunc::Get_File_Size(full_filename);
+-		if (image_size > Size) {
+-			LOGINFO("Size (%llu bytes) of image '%s' is larger than target device '%s' (%llu bytes)\n",
+-				image_size, Backup_FileName.c_str(), Actual_Block_Device.c_str(), Size);
+-			gui_err("img_size_err=Size of image is larger than target device");
+-			return false;
+-		}
+-		if (Backup_Method == BM_DD) {
+-			if (!part_settings->adbbackup) {
+-				if (Is_Sparse_Image(full_filename)) {
+-					return Flash_Sparse_Image(full_filename);
+-				}
+-			}
+-			return Raw_Read_Write(part_settings);
+-		} else if (Backup_Method == BM_FLASH_UTILS) {
+-			return Flash_Image_FI(full_filename, NULL);
+-		}
+-	}
+-
+-	LOGERR("Unknown flash method for '%s'\n", Mount_Point.c_str());
++bool TWPartition::Flash_Image(PartitionSettings*) {
++	LOGERR("J706F: direct image flashing disabled\n");
+ 	return false;
+ }
 diff --git a/openrecoveryscript.cpp b/openrecoveryscript.cpp
 --- a/openrecoveryscript.cpp
 +++ b/openrecoveryscript.cpp
@@ -412,13 +549,23 @@ diff --git a/gui/action.cpp b/gui/action.cpp
 +					ret = 1;
  				}
  			} else {
-@@ -1951,4 +1951,5 @@
+@@ -1795,4 +1795,9 @@
+
+ 	operation_start("Flash Image");
++	if (DataManager::GetIntValue("tw_flash_both_slots") != 0) {
++		LOGERR("J706F: dual-slot image operation denied\n");
++		operation_end(1);
++		return 1;
++	}
+ 	string path, filename;
+ 	DataManager::GetValue("tw_zip_location", path);
+@@ -1951,4 +1956,5 @@
  {
  	operation_start("Set Boot Slot");
 +	int status = 0;
  	if (!simulate) {
  		if (PartitionManager.Find_Partition_By_Path("/vendor")) {
-@@ -1960,10 +1961,10 @@
+@@ -1960,10 +1966,10 @@
  			}
  		}
 -		PartitionManager.Set_Active_Slot(arg);

@@ -49,4 +49,9 @@ if [ -f /mock-lun ]; then
     ln -s /dev/block/loop15 /dev/block/sde
     test "$(blockdev --getss /dev/block/sde)" = 4096
 fi
+if [ -f /image-probe.sh ]; then
+    mkdir -m 700 /tmp/j706f-lab
+    truncate -s 4194304 /tmp/j706f-lab/boot.img
+    sha256sum /tmp/j706f-lab/boot.img >/tmp/initial-target
+fi
 echo 'LAB READY'

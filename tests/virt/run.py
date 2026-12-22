@@ -23,6 +23,7 @@ sys.path.insert(0, str(HERE.parents[1]))
 from build import entries
 from super import super_image
 from slots import fixtures, slot_ui
+from images import image_actions
 
 
 def append(out, name, body, mode=0o100644):
@@ -81,6 +82,8 @@ def ramdisk(image, extra, peer):
             body = (HERE / "init.rc").read_bytes() + b"\n" + b"\n\n".join(health) + b"\n"
         if name == "twres/landscape.xml" and "ui-target" in extra:
             body = slot_ui(body, extra["ui-target"].decode())
+        if name == "twres/landscape.xml" and "image-probe.sh" in extra:
+            body = image_actions(body)
         if name == "system/etc/recovery.fstab":
             body = (HERE / "recovery.fstab").read_bytes()
         out.extend(h[:54] + b"%08x" % len(body) + h[62:] + body)
@@ -112,7 +115,11 @@ def main():
     ap.add_argument("--mock-lun", action="store_true", help="exercise the read-only UFS path on loop15")
     ap.add_argument("--slot-ui", action="store_true", help="exercise the slot button and completion page")
     ap.add_argument("--io-fault", type=Path, help="static ARM64 guest mapper fault helper")
+    ap.add_argument("--images", action="store_true", help="exercise RAM image validation")
     args = ap.parse_args()
+    if args.images and (not args.client or args.slot != "a" or args.slot_ui or args.io_fault
+                        or args.missing or args.missing_persist or args.mock_lun or args.empty_target):
+        ap.error("--images needs --client and a normal A fixture")
     if args.io_fault and (args.slot != "a" or args.slot_ui or args.mock_lun or
                           args.empty_target or args.missing or args.missing_persist):
         ap.error("--io-fault requires a complete slot A fixture")
@@ -163,6 +170,8 @@ def main():
                 extra["mock-lun"] = b"1"
             if args.empty_target:
                 extra["empty-target"] = b"1"
+        if args.images:
+            extra["image-probe.sh"] = (HERE / "image-probe.sh").read_bytes()
         if args.io_fault:
             extra["io-fault"] = args.io_fault.read_bytes()
             extra["io-test.sh"] = (HERE / "io-test.sh").read_bytes()

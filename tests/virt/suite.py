@@ -60,6 +60,7 @@ def cases(helper):
             f"Slot UI before={slot} target={other} result={other}:0:successful",
             "PASS slot UI reported success",
         )
+    yield "images", ["--images"], ("PASS rejected image changed", "PASS valid image staged in RAM only")
     yield "io", ["--io-fault", helper], COMMON + (
         "PASS interrupted backup",
         "PASS interrupted restore",
