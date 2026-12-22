@@ -32,6 +32,16 @@ for part in boot_a boot_b recovery_a recovery_b dtbo_a dtbo_b vbmeta_a vbmeta_b 
     sha256sum "$src" >>/tmp/before
     i=$((i+1))
 done
+if [ -f /io-test.sh ]; then
+    mapped=$(/io-fault create)
+    for i in $(seq 1 10); do
+        if [ -b "$mapped" ]; then break; fi
+        sleep 1
+    done
+    test -b "$mapped"
+    test "$(cat /sys/class/block/${mapped##*/}/dm/name)" = lab-boot
+    ln -sf "$mapped" /dev/block/by-name/boot_a
+fi
 if [ -f /mock-lun ]; then
     cp /gpt-initial /tmp/mock-lun
     losetup /dev/block/loop15 /tmp/mock-lun

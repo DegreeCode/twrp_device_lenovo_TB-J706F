@@ -86,7 +86,7 @@ def ramdisk(image, extra, peer):
         out.extend(h[:54] + b"%08x" % len(body) + h[62:] + body)
         out.extend(bytes(-len(out) % 4))
     for name, body in extra.items():
-        append(out, name, body, 0o100755 if name == "slot-client" else 0o100644)
+        append(out, name, body, 0o100755 if name in ("slot-client", "io-fault") else 0o100644)
     append(out, "TRAILER!!!", b"", 0)
     copied = next(b for n, _, b in entries(out) if n == "system/bin/recovery")
     if hashlib.sha256(copied).digest() != original:
@@ -111,7 +111,11 @@ def main():
     ap.add_argument("--empty-target", action="store_true", help="omit inactive LP extents")
     ap.add_argument("--mock-lun", action="store_true", help="exercise the read-only UFS path on loop15")
     ap.add_argument("--slot-ui", action="store_true", help="exercise the slot button and completion page")
+    ap.add_argument("--io-fault", type=Path, help="static ARM64 guest mapper fault helper")
     args = ap.parse_args()
+    if args.io_fault and (args.slot != "a" or args.slot_ui or args.mock_lun or
+                          args.empty_target or args.missing or args.missing_persist):
+        ap.error("--io-fault requires a complete slot A fixture")
     if args.slot_ui and (not args.client or args.missing or args.missing_persist):
         ap.error("--slot-ui needs --client and a complete partition map")
     if args.mock_lun and (not args.client or args.empty_target):
@@ -159,6 +163,9 @@ def main():
                 extra["mock-lun"] = b"1"
             if args.empty_target:
                 extra["empty-target"] = b"1"
+        if args.io_fault:
+            extra["io-fault"] = args.io_fault.read_bytes()
+            extra["io-test.sh"] = (HERE / "io-test.sh").read_bytes()
         if args.missing:
             extra["omit-misc"] = b"1"
         if args.missing_persist:

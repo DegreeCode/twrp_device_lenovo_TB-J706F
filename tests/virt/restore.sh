@@ -23,6 +23,9 @@ reject_restore() {
     test "$(grep -c "$1" /tmp/recovery.log)" -gt "$count"
     echo "PASS rejected $2"
 }
+touch "$folder/.j706f-incomplete"
+reject_restore "refusing interrupted backup set" interrupted-set
+rm "$folder/.j706f-incomplete"
 mv "$win.sha2" /tmp/original.sha2
 reject_restore 'missing or invalid raw restore digest' missing-digest
 mv /tmp/original.sha2 "$win.sha2"

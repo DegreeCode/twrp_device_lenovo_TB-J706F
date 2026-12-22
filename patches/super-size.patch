@@ -56,7 +56,49 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 -		if (free_space - (32 * 1024 * 1024) < total_bytes) {
 +		if (free_space < total_bytes || free_space - total_bytes < 32ULL * 1024 * 1024) {
  			// We require an extra 32MB just in case
-@@ -1374,2 +1402,17 @@
+@@ -1206,4 +1234,13 @@
+ 	}
+
++	// Reject restores from unfinished local backup sets.
++	const string pending = part_settings.Backup_Folder + "/.j706f-incomplete";
++	if (!adbbackup) {
++		int fd = open(pending.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
++		if (fd < 0 || close(fd) != 0) {
++			LOGERR("J706F: cannot mark backup in progress\n");
++			return false;
++		}
++	}
+ 	DataManager::SetProgress(0.0);
+
+@@ -1212,5 +1249,5 @@
+ 	while (end_pos != string::npos && start_pos < Backup_List.size()) {
+ 		if (stop_backup.get_value() != 0)
+-			return -1;
++			return false;
+ 		backup_path = Backup_List.substr(start_pos, end_pos - start_pos);
+ 		part_settings.Part = Find_Partition_By_Path(backup_path);
+@@ -1223,4 +1260,9 @@
+ 		start_pos = end_pos + 1;
+ 		end_pos = Backup_List.find(";", start_pos);
++	}
++
++	if (!adbbackup && (stop_backup.get_value() != 0 || unlink(pending.c_str()) != 0)) {
++		LOGERR("J706F: backup set incomplete\n");
++		return false;
+ 	}
+
+@@ -1350,4 +1392,10 @@
+ 		return false;
+
++	struct stat pending = {};
++	if (lstat((Restore_Name + "/.j706f-incomplete").c_str(), &pending) == 0 || errno != ENOENT) {
++		LOGERR("J706F: refusing interrupted backup set\n");
++		return false;
++	}
++	stop_backup.set_value(0);
+ 	DataManager::GetValue(TW_SKIP_DIGEST_CHECK_VAR, check_digest);
+ 	if (check_digest > 0) {
+@@ -1374,2 +1422,17 @@
  				string Full_Filename = part_settings.Backup_Folder + "/" + part_settings.Part->Backup_FileName;
 +				if (part_settings.Part->Backup_Method == BM_DD) {
 +					struct stat st = {};
@@ -74,13 +116,13 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 +					}
 +				}
 
-@@ -1379,3 +1422,4 @@
+@@ -1379,3 +1442,4 @@
 
 -				if (check_digest > 0 && !twrpDigestDriver::Check_Digest(Full_Filename))
 +				if (part_settings.Part->Backup_Method != BM_DD && check_digest > 0 &&
 +				    !twrpDigestDriver::Check_Digest(Full_Filename))
  					return false;
-@@ -3295,9 +3339,9 @@
+@@ -3295,9 +3359,9 @@
 -void TWPartitionManager::Set_Active_Slot(const string& Slot) {
 +bool TWPartitionManager::Set_Active_Slot(const string& Slot) {
  	if (Slot != "A" && Slot != "B") {
@@ -93,7 +135,7 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 +		return true;
  	LOGINFO("Setting active slot %s\n", Slot.c_str());
  #ifdef AB_OTA_UPDATER
-@@ -3306,13 +3350,16 @@
+@@ -3306,13 +3370,16 @@
  		if (module == nullptr) {
  			LOGERR("Error getting bootctrl module.\n");
 +			return false;
@@ -112,7 +154,7 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 +			}
  		}
  		DataManager::SetValue("tw_active_slot", Slot); // Doing this outside of this if block may result in a seg fault because the DataManager may not be ready yet
-@@ -3320,8 +3367,10 @@
+@@ -3320,8 +3387,10 @@
  #else
  	LOGERR("Boot slot feature not present\n");
 +	return false;
@@ -123,17 +165,17 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 +	return true;
  }
  string TWPartitionManager::Get_Active_Slot_Suffix() {
-@@ -3650,3 +3699,4 @@
+@@ -3650,3 +3719,4 @@
  	superPartition->Backup_Display_Name += ")";
 -	superPartition->Can_Flash_Img = true;
 +	superPartition->Can_Flash_Img = false;
 +	superPartition->Mount_Read_Only = true;
  	superPartition->Current_File_System = "emmc";
-@@ -3656,2 +3706,3 @@
+@@ -3656,2 +3726,3 @@
  	superPartition->Setup_Image();
 +	superPartition->Update_Size(false);
  	Add_Partition(superPartition);
-@@ -3705,24 +3756,4 @@
+@@ -3705,24 +3776,4 @@
  void TWPartitionManager::Unlock_Block_Partitions() {
 -	int fd, OFF = 0;
 -
@@ -168,6 +210,77 @@ diff --git a/partition.cpp b/partition.cpp
 -			if (mount(Actual_Block_Device.c_str(), Mount_Point.c_str(), "vfat", 0, NULL) != 0) {
 +			if (mount(Actual_Block_Device.c_str(), Mount_Point.c_str(), "vfat", flags, NULL) != 0) {
  				if (Display_Error)
+@@ -2805,5 +2805,6 @@
+ 	void* buffer = NULL;
+ 	unsigned long long backedup_size = 0;
+-	string srcfn, destfn;
++	string srcfn, destfn, output;
++	const bool local_backup = !part_settings->adbbackup && part_settings->PM_Method == PM_BACKUP;
+
+ 	if (part_settings->PM_Method == PM_BACKUP) {
+@@ -2834,5 +2835,12 @@
+ 	}
+
+-	dest_fd = open(destfn.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_LARGEFILE, S_IRUSR | S_IWUSR);
++	// Publish local images after syncing and closing them.
++	output = local_backup ? destfn + ".partial" : destfn;
++	if (part_settings->adbbackup)
++		dest_fd = open(output.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_LARGEFILE, S_IRUSR | S_IWUSR);
++	else if (local_backup)
++		dest_fd = open(output.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_LARGEFILE, S_IRUSR | S_IWUSR);
++	else
++		dest_fd = open(output.c_str(), O_WRONLY | O_LARGEFILE);
+ 	if (dest_fd < 0) {
+ 		gui_msg(Msg(msg::kError, "error_opening_strerr=Error opening: '{1}' ({2})")(destfn.c_str())(strerror(errno)));
+@@ -2875,24 +2883,37 @@
+ 		if (part_settings->progress)
+ 			part_settings->progress->UpdateSize(backedup_size);
+ 		if (PartitionManager.Check_Backup_Cancel() != 0)
+ 			goto exit;
+ 	}
+ 	if (part_settings->progress)
+ 		part_settings->progress->UpdateDisplayDetails(true);
+-	fsync(dest_fd);
+-
+-	if (!part_settings->adbbackup && part_settings->PM_Method == PM_BACKUP) {
++	if ((!part_settings->adbbackup || part_settings->PM_Method == PM_RESTORE) && fsync(dest_fd) != 0) {
++		LOGERR("J706F: raw sync failed: %s\n", strerror(errno));
++		goto exit;
++	}
++
++	ret = true;
++exit:
++	close(src_fd);
++	if (dest_fd < 0)
++		ret = false;
++	else if (close(dest_fd) != 0) {
++		LOGERR("J706F: raw close failed: %s\n", strerror(errno));
++		ret = false;
++	}
++	free(buffer);
++	if (local_backup && dest_fd >= 0) {
++		if (!ret || PartitionManager.Check_Backup_Cancel() != 0 ||
++		    rename(output.c_str(), destfn.c_str()) != 0) {
++			LOGERR("J706F: raw backup incomplete: %s\n", destfn.c_str());
++			unlink(output.c_str());
++			return false;
++		}
+ 		tw_set_default_metadata(destfn.c_str());
+ 		LOGINFO("Restored default metadata for %s\n", destfn.c_str());
+ 	}
+
+-	ret = true;
+-exit:
+-	if (src_fd >= 0)
+-		close(src_fd);
+-	if (dest_fd >= 0)
+-		close(dest_fd);
+-	if (buffer)
+-		free(buffer);
++	if (!ret && !part_settings->adbbackup && part_settings->PM_Method == PM_RESTORE && dest_fd >= 0)
++		LOGERR("J706F: raw restore interrupted. Target may be incomplete: %s\n", destfn.c_str());
+ 	return ret;
+ }
 diff --git a/openrecoveryscript.cpp b/openrecoveryscript.cpp
 --- a/openrecoveryscript.cpp
 +++ b/openrecoveryscript.cpp
@@ -202,6 +315,13 @@ diff --git a/partitions.hpp b/partitions.hpp
 diff --git a/gui/action.cpp b/gui/action.cpp
 --- a/gui/action.cpp
 +++ b/gui/action.cpp
+@@ -1273,5 +1273,5 @@
+ 					DataManager::SetValue("tw_cancel_backup", 1);
+ 					gui_msg("backup_cancel=Backup Cancelled");
+-					ret = 0;
++					ret = 1;
+ 				}
+ 			} else {
 @@ -1951,4 +1951,5 @@
  {
  	operation_start("Set Boot Slot");
