@@ -20,6 +20,10 @@ Copy the device configuration and prepare the kernel, DTB, recovery DTBO, and to
 ```bash
 DEVICE="$BUILD_ROOT/device/lenovo/J706F"
 mkdir -p "$DEVICE"
+PATCH="$DEVICE_TREE/patches/super-size.patch"
+if ! git -C bootable/recovery apply --reverse --check "$PATCH" 2>/dev/null; then
+    git -C bootable/recovery apply "$PATCH" || exit 1
+fi
 cp -a "$DEVICE_TREE"/{AndroidProducts.mk,BoardConfig.mk,twrp_J706F.mk,recovery,build.py} "$DEVICE/"
 python3 -B "$DEVICE/build.py" --prepare \
     --stock "$STOCK" --goodix-config "$GOODIX_CONFIG" \
