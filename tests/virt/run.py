@@ -25,6 +25,7 @@ from super import super_image
 from slots import fixtures, slot_ui
 from images import image_actions
 from ota import packages
+from media import create_volume
 
 
 def append(out, name, body, mode=0o100644):
@@ -87,6 +88,8 @@ def ramdisk(image, extra, peer):
             body = image_actions(body)
         if name == "system/etc/recovery.fstab":
             body = (HERE / "recovery.fstab").read_bytes()
+            if "media-kind" in extra:
+                body = body.replace(b"/external_sd ext4 ", b"/external_sd vfat ")
         out.extend(h[:54] + b"%08x" % len(body) + h[62:] + body)
         out.extend(bytes(-len(out) % 4))
     for name, body in extra.items():
@@ -118,7 +121,11 @@ def main():
     ap.add_argument("--io-fault", type=Path, help="static ARM64 guest mapper fault helper")
     ap.add_argument("--images", action="store_true", help="exercise RAM image validation")
     ap.add_argument("--policy-only", action="store_true", help="test default read-only policy")
+    ap.add_argument("--media", choices=["fat32"], help="test a generated removable volume")
     args = ap.parse_args()
+    if args.media and (args.slot_ui or args.images or args.io_fault or args.policy_only or
+                       args.missing or args.missing_persist or args.empty_target or args.mock_lun):
+        ap.error("--media requires a normal partition map")
     if args.policy_only and (args.slot_ui or args.images or args.io_fault or
                              args.missing or args.missing_persist or args.empty_target):
         ap.error("--policy-only requires a normal partition map")
@@ -140,27 +147,33 @@ def main():
     with tempfile.TemporaryDirectory(dir=args.out) as tmp:
         tmp = Path(tmp).resolve()
         fs = tmp / "storage.img"
-        with fs.open("xb") as f:
-            f.truncate(56 * 1024 * 1024)
-        subprocess.run(
-            [
-                "mke2fs",
-                "-q",
-                "-t",
-                "ext4",
-                "-O",
-                "^orphan_file,^metadata_csum_seed",
-                "-F",
-                fs,
-            ],
-            check=True,
-        )
+        if args.media:
+            create_volume(fs, args.media)
+        else:
+            with fs.open("xb") as f:
+                f.truncate(56 * 1024 * 1024)
+            subprocess.run(
+                [
+                    "mke2fs",
+                    "-q",
+                    "-t",
+                    "ext4",
+                    "-O",
+                    "^orphan_file,^metadata_csum_seed",
+                    "-F",
+                    fs,
+                ],
+                check=True,
+            )
         extra = {
             "super.img": super_image(tmp, args.slot if args.empty_target else None),
             "storage.img": fs.read_bytes(),
             "setup.sh": (HERE / "setup.sh").read_bytes(),
             "check.sh": (HERE / "check.sh").read_bytes(),
         }
+        if args.media:
+            extra["media.sh"] = (HERE / "media.sh").read_bytes()
+            extra["media-kind"] = args.media.encode()
         extra["backup.sh"] = (HERE / "backup.sh").read_bytes()
         extra["restore.sh"] = (HERE / "restore.sh").read_bytes()
         extra["zip.sh"] = (HERE / "zip.sh").read_bytes()

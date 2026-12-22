@@ -119,7 +119,9 @@ for name in system system_ext product vendor; do
 done
 echo "PASS active slot $slot and four read-only logical partitions"
 cd /
-if [ -f /policy.sh ]; then
+if [ -f /media.sh ]; then
+    sh /media.sh
+elif [ -f /policy.sh ]; then
     . /policy.sh
 elif [ -f /io-test.sh ]; then
     sh /io-test.sh
