@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the diskless J706F recovery matrix and retain per-guest evidence.
 
-Build slot-client.c and io-fault.c as static ARM64 Linux executables first.
+Build slot-client.c, io-fault.c and fscrypt.c as static ARM64 Linux executables first.
 Use the same trusted kernel and sideload peer as run.py. The media cases
 require mformat, mkfs.exfat and mkntfs on the host PATH.
 """
@@ -49,7 +49,11 @@ FULL = COMMON + (
 )
 
 
-def cases(helper):
+def cases(helper, fscrypt):
+    yield "privacy", ["--isolation", "--fscrypt", fscrypt], COMMON + (
+        "PASS unrelated key denied access", "PASS fscrypt v2 exact readback",
+        "PASS refused data", "PASS passive HIDL", "PASS rejected occupied metadata",
+    )
     for kind in ("fat32", "exfat", "ntfs"):
         yield "media-" + kind, ["--media", kind], COMMON + (
             "external backup and RAM restore",
@@ -98,12 +102,12 @@ def digest(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
-    for name in ("kernel", "peer", "client", "io-fault", "out"):
+    for name in ("kernel", "peer", "client", "io-fault", "fscrypt", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--jobs", type=int, choices=(1, 2), default=1)
     parser.add_argument("--only", action="append", help="repeat a named case in a fresh directory")
     args = parser.parse_args()
-    selected = list(cases(args.io_fault))
+    selected = list(cases(args.io_fault, args.fscrypt))
     if args.only:
         unknown = set(args.only) - {case[0] for case in selected}
         if unknown:

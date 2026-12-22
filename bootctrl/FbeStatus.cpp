@@ -10,13 +10,16 @@
 #include <linux/fs.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <dirent.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <string>
 
-static bool protectedBlock(const char* name) {
+static bool protectedBlock(const char* name, dev_t& device) {
     const auto path = std::string("/dev/block/by-name/") + name;
     const int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return false;
@@ -25,20 +28,40 @@ static bool protectedBlock(const char* name) {
     const bool ok = !fstat(fd, &st) && S_ISBLK(st.st_mode) &&
                     !ioctl(fd, BLKROGET, &ro) && ro == 1;
     close(fd);
-    return ok;
+    if (!ok) return false;
+    device = st.st_rdev;
+    const auto holders = std::string("/sys/dev/block/") + std::to_string(major(device)) +
+                         ":" + std::to_string(minor(device)) + "/holders";
+    DIR* dir = opendir(holders.c_str());
+    if (!dir) return false;
+    errno = 0;
+    while (auto* item = readdir(dir)) {
+        if (strcmp(item->d_name, ".") && strcmp(item->d_name, "..")) {
+            closedir(dir);
+            return false;
+        }
+    }
+    const bool clean = errno == 0;
+    closedir(dir);
+    return clean;
 }
 
 static bool isolated() {
-    if (!protectedBlock("userdata") || !protectedBlock("metadata") ||
-        !protectedBlock("persist")) return false;
+    dev_t data, meta, persist;
+    if (!protectedBlock("userdata", data) || !protectedBlock("metadata", meta) ||
+        !protectedBlock("persist", persist) || data == meta || data == persist || meta == persist)
+        return false;
     FILE* mounts = fopen("/proc/self/mountinfo", "r");
     if (!mounts) return false;
     char line[4096];
     bool clear = false;
     while (fgets(line, sizeof(line), mounts)) {
         char path[1024];
-        if (!strchr(line, '\n') || sscanf(line, "%*s %*s %*s %*s %1023s", path) != 1 ||
-            !strcmp(path, "/data") || !strcmp(path, "/metadata")) {
+        unsigned int maj, min;
+        if (!strchr(line, '\n') ||
+            sscanf(line, "%*s %*s %u:%u %*s %1023s", &maj, &min, path) != 3 ||
+            makedev(maj, min) == data || makedev(maj, min) == meta || makedev(maj, min) == persist ||
+            !strcmp(path, "/data") || !strcmp(path, "/metadata") || !strcmp(path, "/persist")) {
             fclose(mounts);
             return false;
         }

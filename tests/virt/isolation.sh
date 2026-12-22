@@ -20,3 +20,12 @@ grep -q 'gatekeeper@1.0::IGatekeeper/default ' /tmp/fbe-status
 grep -q 'keymint.IKeyMintDevice/default ' /tmp/fbe-status
 grep -q 'gatekeeper.IGatekeeper/default ' /tmp/fbe-status
 echo 'PASS passive HIDL and AIDL service checks'
+# Exercise a conflicting mount with a fresh tmpfs, never the metadata disk.
+grep -q 'androidboot.serialno=lab' /proc/cmdline
+mkdir -p /metadata
+mount -t tmpfs -o size=1m,nodev,nosuid,noexec tmpfs /metadata
+if timeout 20 j706f-fbe --status >/tmp/denied 2>&1; then exit 1; fi
+grep -q 'storage isolation check failed' /tmp/denied
+umount /metadata
+timeout 20 j706f-fbe --status | grep -qx 'userdata_access=disabled'
+echo 'PASS rejected occupied metadata and recovered after unmount'
