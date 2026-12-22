@@ -71,7 +71,13 @@ def ramdisk(image, extra, peer):
         if name == "prop.default":
             body += b"\nro.vndk.version=31\nsys.use_memfd=true\n"
         if name == "init.recovery.qcom.rc":
-            body = (HERE / "init.rc").read_bytes()
+            # Retain the device's Health HAL trigger, but not its USB or panel setup.
+            health = [
+                action
+                for action in body.split(b"\n\n")
+                if b"start health-hal-2-1" in action
+            ]
+            body = (HERE / "init.rc").read_bytes() + b"\n" + b"\n\n".join(health) + b"\n"
         if name == "system/etc/recovery.fstab":
             body = (HERE / "recovery.fstab").read_bytes()
         out.extend(h[:54] + b"%08x" % len(body) + h[62:] + body)

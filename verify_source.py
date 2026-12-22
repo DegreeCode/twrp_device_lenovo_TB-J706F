@@ -16,6 +16,8 @@ import xml.etree.ElementTree as ET
 from build import GOODIX, ROOT, SIZE, STOCK, digest, entries, require
 
 
+HEALTH_IMPL = 'system/lib64/hw/android.hardware.health@2.0-impl-2.1.so'
+HEALTH_SERVICE = 'android.hardware.health@2.1-service'
 BOOT_HAL = 'system/lib64/hw/android.hardware.boot@1.0-impl-j706f.so'
 
 
@@ -144,9 +146,26 @@ def check_partition_map(text, usb_otg=False, media=False, backups=False):
     require(seen == expected, 'incomplete partition map')
 
 
-def check_usb(files):
+def check_health(files):
     rc = files['init.recovery.qcom.rc']
-    require(rc == (ROOT / 'recovery/root/init.recovery.qcom.rc').read_bytes(), 'USB init')
+    require(b'on property:hwservicemanager.ready=true\n    start health-hal-2-1\n' in rc,
+            'Health HAL startup trigger')
+    service = files['system/etc/init/' + HEALTH_SERVICE + '.rc']
+    require(b'service health-hal-2-1 /system/bin/' + HEALTH_SERVICE.encode() + b'\n' in service,
+            'Health HAL 2.1 service definition')
+    require(b'start hwservicemanager' in files['system/etc/init/hwservicemanager.rc'],
+            'hardware service manager startup')
+    print('Verified Health HAL 2.1 startup and service definition.')
+
+
+def check_usb(files, health):
+    rc = files['init.recovery.qcom.rc']
+    if health:
+        require(rc == (ROOT / 'recovery/root/init.recovery.qcom.rc').read_bytes(), 'device init')
+    else:
+        require(hashlib.sha256(rc).hexdigest() ==
+                'f61053f5a1874641018c2119503d5d00f60a9432682efc683c608f3d3ebca24c',
+                'Alpha 5 through Beta 1-4 USB init')
     require(b'libtwrpmtp-ffs.so' in files['system/bin/recovery'], 'MTP linkage')
     for entry in (b'functions/mtp.gs0', b'functions/ffs.adb', b'sys.usb.config=mtp,adb',
                   b'sys.usb.ffs.ready=1', b'idProduct 0x4EE2', b'configs/b.1/f2'):
@@ -223,13 +242,17 @@ def check(args, tmp):
         check_boot_control(files, tmp / 'elf')
         tools += ('android.hardware.boot@1.2-service',)
         extra_paths = (BOOT_HAL,)
+    if beta >= 5:
+        check_health(files)
+        tools += (HEALTH_SERVICE, 'hwservicemanager')
+        extra_paths += (HEALTH_IMPL,)
     check_dependencies(files, tmp / 'elf', tools, extra_paths)
     props = files['prop.default']
     require(b'ro.product.vendor.device=J706F\n' in props, 'device')
     require(b'ro.build.ab_update=true\n' in props, 'A/B configuration')
     require(b'sweet' not in props and b'sweet,sweetin' not in recovery, 'donor identifiers')
     if usb_otg:
-        check_usb(files)
+        check_usb(files, health=beta >= 5)
     else:
         require(hashlib.sha256(files['init.recovery.qcom.rc']).hexdigest() ==
                 '6010e65174aef1ccb13f906ff92e694b0009309e6e13b73e39dbf95c3e99bd0a',
@@ -247,7 +270,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4'], default='beta1-4')
+    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5'], default='beta1-5')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:

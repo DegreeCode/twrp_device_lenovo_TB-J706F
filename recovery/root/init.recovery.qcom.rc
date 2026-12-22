@@ -9,6 +9,10 @@ on fs
     wait /dev/block/platform/soc/${ro.boot.bootdevice}
     symlink /dev/block/platform/soc/${ro.boot.bootdevice} /dev/block/bootdevice
 
+# fastbootd waits for IHealth 2.0, also provided by the 2.1 service.
+on property:hwservicemanager.ready=true
+    start health-hal-2-1
+
 on boot
     setprop sys.usb.config adb
 

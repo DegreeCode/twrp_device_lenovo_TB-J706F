@@ -27,6 +27,15 @@ for i in $(seq 1 45); do
 done
 grep -m1 'Starting TWRP' /tmp/recovery.log
 grep -q "Set page: 'main2'" /tmp/recovery.log
+health_pid=
+case "$(getprop ro.twrp.version)" in
+    *-J706F-beta1-5*)
+        test "$(getprop hwservicemanager.ready)" = true
+        test "$(getprop init.svc.health-hal-2-1)" = running
+        health_pid=$(getprop init.svc_debug_pid.health-hal-2-1)
+        test -n "$health_pid"
+        ;;
+esac
 timeout 20 twrp cmd "echo ready >/tmp/probe"
 test "$(cat /tmp/probe)" = ready
 test "$(wc -l </tmp/before)" = 14
@@ -56,5 +65,10 @@ cd /
 . /restore.sh
 . /zip.sh
 sha256sum -c /tmp/before
+if [ -n "$health_pid" ]; then
+    test "$(getprop init.svc.health-hal-2-1)" = running
+    test "$(getprop init.svc_debug_pid.health-hal-2-1)" = "$health_pid"
+    echo 'PASS Health HAL started automatically and stayed running'
+fi
 touch /tmp/passed
 echo 'LAB PASS'
