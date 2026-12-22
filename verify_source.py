@@ -2,6 +2,7 @@
 """Validate the source-built TB-J706F recovery without connecting a device."""
 import argparse
 import gzip
+import hashlib
 import os
 import re
 from pathlib import Path
@@ -10,8 +11,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 
-from build import ROOT, SIZE, STOCK, digest, entries, require
+from build import GOODIX, ROOT, SIZE, STOCK, digest, entries, require
 
 
 def check_dependencies(files, scratch):
@@ -34,6 +36,23 @@ def check_dependencies(files, scratch):
             require(target, f'{path} requires missing {lib}')
             pending.append(target)
     print(f'Checked shared library dependencies for {len(checked)} ELF files.')
+
+
+def check_alpha3(files):
+    ui = ET.fromstring(files['twres/ui.xml'])
+    resolution = ui.find('./details/resolution')
+    require(resolution is not None and resolution.get('width') == '1920'
+            and resolution.get('height') == '1200', 'expected a 16:10 landscape theme')
+    require(ui.find(".//xmlfile[@name='landscape.xml']") is not None
+            and files.get('twres/landscape.xml'), 'landscape layout missing')
+    layout = ET.fromstring(files['twres/landscape.xml'])
+    require(layout.find(".//page[@name='main2']") is not None, 'missing landscape home page')
+    for directory in ('lib/firmware', 'vendor/firmware'):
+        config = files.get(directory + '/goodix_cfg_group.bin', b'')
+        require(hashlib.sha256(config).hexdigest() == GOODIX, 'Goodix config in ' + directory)
+    require(not any(p.endswith('/goodix_firmware.bin') for p in files),
+            'unexpected touch controller firmware payload')
+    print('Verified landscape theme and both GT7386 configuration paths.')
 
 
 def check(args, tmp):
@@ -69,10 +88,14 @@ def check(args, tmp):
         elf = files['system/bin/' + name]
         require(elf[:5] == b'\x7fELF\x02' and elf[18:20] == b'\xb7\0', name)
     require(files['init'] == b'/system/bin/init', 'init symlink')
-    for path in ('twres/ui.xml', 'twres/portrait.xml', 'init.recovery.service.rc'):
+    for path in ('twres/ui.xml', 'init.recovery.service.rc'):
         require(files[path], path)
     recovery = files['system/bin/recovery']
-    require(b'3.7.1_12-J706F-alpha2' in recovery, 'TWRP build identifier')
+    require(('3.7.1_12-J706F-' + args.version).encode() in recovery, 'TWRP build identifier')
+    if args.version == 'alpha3':
+        check_alpha3(files)
+    else:
+        require(files.get('twres/portrait.xml'), 'Alpha 2 portrait layout')
     check_dependencies(files, tmp / 'elf')
     props = files['prop.default']
     require(b'ro.product.vendor.device=J706F\n' in props, 'device')
@@ -88,6 +111,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--version', choices=['alpha2', 'alpha3'], default='alpha3')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:

@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parent
 STOCK = "dd9f3d87a082d9ec3e7fa5a22c710001bd9e294b72ac45af08fc64874307ed89"
 TWRP = "e92968a9ab9575ddb7a7efe257083f93e811c91911b6ad3dd8ce63df82c5d174"
+GOODIX = "e31d8835ea287f69343c18a193e5555e582038fc4a5a2a3a150cd7eeff476343"
 SIZE = 96 * 1024 * 1024
 SKIP = {
     "system/etc/init/lpdumpd.rc", "ueventd.qcom.rc",
@@ -130,7 +131,13 @@ def build(args, tmp):
     options = unpack(args.stock, stock)
     if args.prepare:
         pre = ROOT / 'prebuilt'
+        cfg = pre / 'goodix_cfg_group.bin'
+        source = args.goodix_config or cfg
+        require(source.is_file() and digest(source) == GOODIX,
+                'supply S630601 /vendor/firmware/goodix_cfg_group.bin with --goodix-config')
         (pre / 'dtb').mkdir(parents=True, exist_ok=True)
+        if source.resolve() != cfg.resolve():
+            shutil.copyfile(source, cfg)
         for name in ('kernel', 'recovery_dtbo', 'dtb'):
             dest = pre / ('dtb/stock.dtb' if name == 'dtb' else name)
             shutil.copyfile(stock / name, dest)
@@ -167,6 +174,7 @@ if __name__ == '__main__':
     parser.add_argument('--stock', type=Path, required=True)
     parser.add_argument('--tools', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--goodix-config', type=Path, help='Stock GT7386 configuration for --prepare')
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--prepare', action='store_true')
     mode.add_argument('--donor', type=Path)

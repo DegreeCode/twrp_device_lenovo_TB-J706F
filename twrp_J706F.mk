@@ -16,3 +16,9 @@ PRODUCT_BUILD_SUPER_PARTITION := false
 PRODUCT_BUILD_VENDOR_IMAGE := false
 PRODUCT_COPY_FILES += \
     device/lenovo/J706F/recovery/root/init.recovery.qcom.rc:recovery/root/init.recovery.qcom.rc
+
+# Supply the GT7386 configuration for direct kernel and ueventd requests.
+# Do not package the controller firmware updater payload.
+PRODUCT_COPY_FILES += \
+    device/lenovo/J706F/prebuilt/goodix_cfg_group.bin:recovery/root/lib/firmware/goodix_cfg_group.bin \
+    device/lenovo/J706F/prebuilt/goodix_cfg_group.bin:recovery/root/vendor/firmware/goodix_cfg_group.bin
