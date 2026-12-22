@@ -104,15 +104,15 @@ def main():
     ap.add_argument(
         "--peer", type=Path, required=True, help="guest-only minadbd from build-peer.sh"
     )
-    ap.add_argument(
-        "--missing", action="store_true", help="test refusal with no misc device"
-    )
+    missing = ap.add_mutually_exclusive_group()
+    missing.add_argument("--missing", action="store_true", help="omit misc")
+    missing.add_argument("--missing-persist", action="store_true", help="omit persist")
     ap.add_argument("--client", type=Path, help="static ARM64 slot-client for fastbootd")
     ap.add_argument("--empty-target", action="store_true", help="omit inactive LP extents")
     ap.add_argument("--mock-lun", action="store_true", help="exercise the read-only UFS path on loop15")
     ap.add_argument("--slot-ui", action="store_true", help="exercise the slot button and completion page")
     args = ap.parse_args()
-    if args.slot_ui and (not args.client or args.missing):
+    if args.slot_ui and (not args.client or args.missing or args.missing_persist):
         ap.error("--slot-ui needs --client and a complete partition map")
     if args.mock_lun and (not args.client or args.empty_target):
         ap.error("--mock-lun requires --client and populated slots")
@@ -161,6 +161,8 @@ def main():
                 extra["empty-target"] = b"1"
         if args.missing:
             extra["omit-misc"] = b"1"
+        if args.missing_persist:
+            extra["omit-persist"] = b"1"
         rd = tmp / "initrd.gz"
         rd.write_bytes(ramdisk(args.image, extra, args.peer.read_bytes()))
         base = [

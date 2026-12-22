@@ -223,6 +223,9 @@ def check(args, tmp):
         require(b'J706F: preserving block read-only flags' in recovery, 'block protection')
     if beta:
         require(b'J706F: internal block devices protected' in recovery, 'missing internal write guard')
+    if beta >= 8:
+        require(b'J706F: internal block devices protected including persist' in recovery,
+                'missing persist protection')
     if beta >= 2:
         require(b'J706F: requiring SHA-256 backup digests' in recovery, 'missing backup policy')
     if beta >= 3:
@@ -280,7 +283,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5', 'beta1-6', 'beta1-7'], default='beta1-7')
+    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5', 'beta1-6', 'beta1-7', 'beta1-8'], default='beta1-8')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:

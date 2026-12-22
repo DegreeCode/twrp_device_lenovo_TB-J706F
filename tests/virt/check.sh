@@ -7,12 +7,14 @@ finish() {
 }
 trap finish EXIT
 grep -q 'androidboot.serialno=lab' /proc/cmdline
-if [ -f /omit-misc ]; then
+if [ -f /omit-misc ] || [ -f /omit-persist ]; then
+    missing=misc
+    if [ -f /omit-persist ]; then missing=persist; fi
     for i in $(seq 1 30); do
         if grep -q 'Failing out of recovery due to problem with fstab' /tmp/recovery.log; then break; fi
         sleep 1
     done
-    grep -m1 'J706F: cannot protect misc' /tmp/recovery.log
+    grep -m1 "J706F: cannot protect $missing" /tmp/recovery.log
     grep -m1 'Failing out of recovery due to problem with fstab' /tmp/recovery.log
     if grep -q "Set page: 'main2'" /tmp/recovery.log; then exit 1; fi
     sha256sum -c /tmp/before
@@ -29,7 +31,7 @@ grep -m1 'Starting TWRP' /tmp/recovery.log
 grep -q "Set page: 'main2'" /tmp/recovery.log
 health_pid=
 case "$(getprop ro.twrp.version)" in
-    *-J706F-beta1-[567]*)
+    *-J706F-beta1-[5678]*)
         test "$(getprop hwservicemanager.ready)" = true
         test "$(getprop init.svc.health-hal-2-1)" = running
         health_pid=$(getprop init.svc_debug_pid.health-hal-2-1)
@@ -65,19 +67,22 @@ if [ -e /ui-target ]; then
 fi
 timeout 20 twrp cmd "echo ready >/tmp/probe"
 test "$(cat /tmp/probe)" = ready
-test "$(wc -l </tmp/before)" = 14
+test "$(wc -l </tmp/before)" = 15
 cd /dev/block/by-name
-for part in boot_a boot_b recovery_a recovery_b dtbo_a dtbo_b vbmeta_a vbmeta_b vbmeta_system_a vbmeta_system_b metadata userdata misc super; do
+for part in boot_a boot_b recovery_a recovery_b dtbo_a dtbo_b vbmeta_a vbmeta_b vbmeta_system_a vbmeta_system_b metadata userdata misc super persist; do
     test "$(blockdev --getro "$part")" = 1
 done
 test "$(blockdev --getro /dev/block/loop2)" = 0
 grep -q 'J706F: internal block devices protected' /tmp/recovery.log
 grep -q 'J706F: preserving block read-only flags' /tmp/recovery.log
-echo 'PASS protected 14 internal devices; scratch storage remains writable'
-for part in boot_a boot_b super; do
+echo 'PASS protected 15 internal devices; scratch storage remains writable'
+for part in boot_a boot_b super persist; do
     if printf 'BAD' | dd of="$part" conv=notrunc 2>/tmp/rejection; then exit 1; fi
     cat /tmp/rejection
 done
+test "$(blockdev --getro persist)" = 1
+grep " /tmp/disk-persist$" /tmp/before | sha256sum -c -
+echo 'PASS persist rejected writes'
 slot=$(getprop ro.boot.slot_suffix)
 test "$(readlink -f boot)" = "$(readlink -f boot$slot)"
 for name in system system_ext product vendor; do

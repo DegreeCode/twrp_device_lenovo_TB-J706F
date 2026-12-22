@@ -8,7 +8,7 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 +	const char* names[] = {
 +		"boot_a", "boot_b", "recovery_a", "recovery_b", "dtbo_a", "dtbo_b",
 +		"vbmeta_a", "vbmeta_b", "vbmeta_system_a", "vbmeta_system_b",
-+		"super", "metadata", "userdata", "misc"
++		"super", "metadata", "userdata", "misc", "persist"
 +	};
 +	for (const char* name : names) {
 +		const std::string path = std::string("/dev/block/by-name/") + name;
@@ -27,7 +27,7 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 +			return false;
 +		}
 +	}
-+	LOGINFO("J706F: internal block devices protected\n");
++	LOGINFO("J706F: internal block devices protected including persist\n");
 +	return true;
 +}
 +

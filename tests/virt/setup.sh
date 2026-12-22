@@ -9,10 +9,13 @@ mkdir -p /dev/block/by-name
 ln -s /dev/block /dev/block/bootdevice
 losetup /dev/block/loop2 /storage.img
 i=0
-for part in boot_a boot_b recovery_a recovery_b dtbo_a dtbo_b vbmeta_a vbmeta_b vbmeta_system_a vbmeta_system_b metadata userdata misc super; do
-    if [ "$part" = misc ] && [ -f /omit-misc ]; then continue; fi
+for part in boot_a boot_b recovery_a recovery_b dtbo_a dtbo_b vbmeta_a vbmeta_b vbmeta_system_a vbmeta_system_b metadata userdata misc super persist; do
+    # Reserve loop15 for the mock boot LUN.
+    if [ "$i" = 15 ]; then i=16; fi
+    if [ -f "/omit-$part" ]; then i=$((i+1)); continue; fi
     if [ "$i" = 2 ]; then i=3; fi
     dev=/dev/block/loop$i
+    if [ ! -b "$dev" ]; then mknod "$dev" b 7 "$i"; fi
     if [ "$part" = super ]; then
         src=/super.img
     else
