@@ -8,5 +8,7 @@ def create_volume(path, fs):
         image.truncate(80 * 1024 * 1024)
     commands = {
         "fat32": ["mformat", "-i", path, "-F", "-v", "J706FLAB", "::"],
+        "exfat": ["mkfs.exfat", "-L", "J706FLAB", path],
+        "ntfs": ["mkntfs", "-F", "-Q", "-s", "512", "-L", "J706FLAB", path],
     }
     subprocess.run(commands[fs], check=True)

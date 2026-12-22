@@ -121,7 +121,7 @@ def main():
     ap.add_argument("--io-fault", type=Path, help="static ARM64 guest mapper fault helper")
     ap.add_argument("--images", action="store_true", help="exercise RAM image validation")
     ap.add_argument("--policy-only", action="store_true", help="test default read-only policy")
-    ap.add_argument("--media", choices=["fat32"], help="test a generated removable volume")
+    ap.add_argument("--media", choices=["fat32", "exfat", "ntfs"], help="test a generated removable volume")
     args = ap.parse_args()
     if args.media and (args.slot_ui or args.images or args.io_fault or args.policy_only or
                        args.missing or args.missing_persist or args.empty_target or args.mock_lun):
@@ -173,6 +173,7 @@ def main():
         }
         if args.media:
             extra["media.sh"] = (HERE / "media.sh").read_bytes()
+            extra["parts.sh"] = (HERE.parents[1] / "tools/j706f-parts.sh").read_bytes()
             extra["media-kind"] = args.media.encode()
         extra["backup.sh"] = (HERE / "backup.sh").read_bytes()
         extra["restore.sh"] = (HERE / "restore.sh").read_bytes()
@@ -297,7 +298,7 @@ def main():
                 stdin=subprocess.DEVNULL,
                 stdout=stream,
                 stderr=subprocess.STDOUT,
-                timeout=360,
+                timeout=600,
             )
         if result.returncode or b"LAB PASS" not in log.read_bytes().splitlines():
             raise SystemExit(f"guest failed: {log}")
