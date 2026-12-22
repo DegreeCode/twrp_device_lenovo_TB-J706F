@@ -16,9 +16,27 @@ import xml.etree.ElementTree as ET
 from build import GOODIX, ROOT, SIZE, STOCK, digest, entries, require
 
 
-def check_dependencies(files, scratch, tools=()):
+BOOT_HAL = 'system/lib64/hw/android.hardware.boot@1.0-impl-j706f.so'
+
+
+def check_boot_control(files, scratch):
+    impl = files.get(BOOT_HAL, b'')
+    require(impl[:5] == b'\x7fELF\x02' and impl[18:20] == b'\xb7\0', 'Boot Control ARM64 implementation')
+    require(b'ro.boot.slot_suffix' in impl and b'/dev/block/sde' in impl, 'J706F slot sources')
+    require(b'/dev/block/by-name/misc' not in impl, 'unexpected misc boot control')
+    scratch.write_bytes(impl)
+    symbols = subprocess.check_output(['readelf', '--dyn-syms', '-W', scratch], text=True)
+    require(re.search(r'FUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+HIDL_FETCH_IBootControl$', symbols, re.M),
+            'missing Boot Control HAL factory')
+    rc = files['system/etc/init/android.hardware.boot@1.2-service.rc']
+    require(b'interface android.hardware.boot@1.0::IBootControl default' in rc, 'Boot HAL service')
+    print('Verified J706F Boot Control implementation, exported factory and service.')
+
+
+def check_dependencies(files, scratch, tools=(), extra_paths=()):
     """Check the transitive DT_NEEDED names for core recovery executables."""
     pending = ['system/bin/' + n for n in ('init', 'adbd', 'recovery', 'linker64', *tools)]
+    pending.extend(extra_paths)
     checked = set()
     while pending:
         path = pending.pop()
@@ -168,20 +186,27 @@ def check(args, tmp):
         check_alpha3(files)
     else:
         require(files.get('twres/portrait.xml'), 'Alpha 2 portrait layout')
-    tools = ('lpdump', 'lpdumpd', 'servicemanager', 'fastbootd') if args.version in ('alpha4', 'alpha5') else ()
-    check_dependencies(files, tmp / 'elf', tools)
+    usb_otg = args.version in ('alpha5', 'alpha5-hal1')
+    dynamic = usb_otg or args.version == 'alpha4'
+    tools = ('lpdump', 'lpdumpd', 'servicemanager', 'fastbootd') if dynamic else ()
+    extra_paths = ()
+    if args.version == 'alpha5-hal1':
+        check_boot_control(files, tmp / 'elf')
+        tools += ('android.hardware.boot@1.2-service',)
+        extra_paths = (BOOT_HAL,)
+    check_dependencies(files, tmp / 'elf', tools, extra_paths)
     props = files['prop.default']
     require(b'ro.product.vendor.device=J706F\n' in props, 'device')
     require(b'ro.build.ab_update=true\n' in props, 'A/B configuration')
     require(b'sweet' not in props and b'sweet,sweetin' not in recovery, 'donor identifiers')
-    if args.version == 'alpha5':
+    if usb_otg:
         check_usb(files)
     else:
         require(hashlib.sha256(files['init.recovery.qcom.rc']).hexdigest() ==
                 '6010e65174aef1ccb13f906ff92e694b0009309e6e13b73e39dbf95c3e99bd0a',
                 'Alpha 2-4 USB init')
-    if args.version in ('alpha4', 'alpha5'):
-        check_dynamic_partitions(files, usb_otg=args.version == 'alpha5')
+    if dynamic:
+        check_dynamic_partitions(files, usb_otg=usb_otg)
     else:
         require(hashlib.sha256(files['system/etc/recovery.fstab']).hexdigest() ==
                 'a25cc17bd3fd45636a56314faddd878c8ebd88d7dcc4fe38cafc279e6e316fb9',
@@ -193,7 +218,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5'], default='alpha5')
+    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1'], default='alpha5-hal1')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:

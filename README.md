@@ -24,7 +24,7 @@ PATCH="$DEVICE_TREE/patches/super-size.patch"
 if ! git -C bootable/recovery apply --reverse --check "$PATCH" 2>/dev/null; then
     git -C bootable/recovery apply "$PATCH" || exit 1
 fi
-cp -a "$DEVICE_TREE"/{AndroidProducts.mk,BoardConfig.mk,twrp_J706F.mk,recovery,build.py} "$DEVICE/"
+cp -a "$DEVICE_TREE"/{AndroidProducts.mk,BoardConfig.mk,twrp_J706F.mk,recovery,bootctrl,build.py} "$DEVICE/"
 python3 -B "$DEVICE/build.py" --prepare \
     --stock "$STOCK" --goodix-config "$GOODIX_CONFIG" \
     --tools "$BUILD_ROOT/system/tools/mkbootimg" --out "$BUILD_ROOT/out"
