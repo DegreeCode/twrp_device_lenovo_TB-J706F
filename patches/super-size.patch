@@ -1,7 +1,14 @@
 diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 --- a/partitionmanager.cpp
 +++ b/partitionmanager.cpp
-@@ -265,3 +265,32 @@
+@@ -63,4 +63,5 @@
+ #include "twcommon.h"
+ #include "partitions.hpp"
++#include "RecoveryPolicy.h"
+ #include "data.hpp"
+ #include "startupArgs.hpp"
+@@ -264,5 +265,34 @@
+ }
 
 +// Apply the J706F inspection policy before creating any logical devices.
 +static bool ProtectJ706FPartitions() {
@@ -34,12 +41,16 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
  int TWPartitionManager::Process_Fstab(string Fstab_Filename, bool Display_Error, bool recovery_mode) {
 +	if (!ProtectJ706FPartitions()) return false;
  	FILE *fstabFile;
-@@ -1070,3 +1099,3 @@
+ 	char fstab_line[MAX_FSTAB_LINE_LENGTH];
+@@ -1069,5 +1099,5 @@
+ int TWPartitionManager::Run_Backup(bool adbbackup) {
  	PartitionSettings part_settings;
 -	int partition_count = 0, disable_free_space_check = 0, skip_digest = 0;
 +	int partition_count = 0, disable_free_space_check = 0;
  	string Backup_Name, Backup_List, backup_path;
-@@ -1097,7 +1126,6 @@
+ 	unsigned long long total_bytes = 0, free_space = 0;
+@@ -1096,9 +1126,8 @@
+ 		return false;
 
 -	DataManager::GetValue(TW_SKIP_DIGEST_GENERATE_VAR, skip_digest);
 -	if (skip_digest == 0)
@@ -51,12 +62,15 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 +	part_settings.generate_digest = true;
 +	LOGINFO("J706F: requiring SHA-256 backup digests\n");
 
-@@ -1183,3 +1211,3 @@
+ 	DataManager::GetValue(TW_BACKUPS_FOLDER_VAR, part_settings.Backup_Folder);
+@@ -1182,5 +1211,5 @@
+
  	if (!disable_free_space_check) {
 -		if (free_space - (32 * 1024 * 1024) < total_bytes) {
 +		if (free_space < total_bytes || free_space - total_bytes < 32ULL * 1024 * 1024) {
  			// We require an extra 32MB just in case
-@@ -1206,4 +1234,13 @@
+ 			gui_err("no_space=Not enough free space on storage.");
+@@ -1206,4 +1235,13 @@
  	}
 
 +	// Reject restores from unfinished local backup sets.
@@ -70,14 +84,14 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 +	}
  	DataManager::SetProgress(0.0);
 
-@@ -1212,5 +1249,5 @@
+@@ -1212,5 +1250,5 @@
  	while (end_pos != string::npos && start_pos < Backup_List.size()) {
  		if (stop_backup.get_value() != 0)
 -			return -1;
 +			return false;
  		backup_path = Backup_List.substr(start_pos, end_pos - start_pos);
  		part_settings.Part = Find_Partition_By_Path(backup_path);
-@@ -1223,4 +1260,9 @@
+@@ -1223,4 +1261,9 @@
  		start_pos = end_pos + 1;
  		end_pos = Backup_List.find(";", start_pos);
 +	}
@@ -87,7 +101,7 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 +		return false;
  	}
 
-@@ -1350,4 +1392,10 @@
+@@ -1350,4 +1393,10 @@
  		return false;
 
 +	struct stat pending = {};
@@ -98,7 +112,17 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 +	stop_backup.set_value(0);
  	DataManager::GetValue(TW_SKIP_DIGEST_CHECK_VAR, check_digest);
  	if (check_digest > 0) {
-@@ -1374,2 +1422,17 @@
+@@ -1360,4 +1409,8 @@
+ 	gui_msg("calc_restore=Calculating restore details...");
+ 	DataManager::GetValue("tw_restore_selected", Restore_List);
++	if (!j706f::lab() || Restore_List != "/boot;") {
++		LOGERR("J706F: restore destination denied\n");
++		return false;
++	}
+
+ 	if (!Restore_List.empty()) {
+@@ -1373,4 +1426,19 @@
+
  				string Full_Filename = part_settings.Backup_Folder + "/" + part_settings.Part->Backup_FileName;
 +				if (part_settings.Part->Backup_Method == BM_DD) {
 +					struct stat st = {};
@@ -116,13 +140,18 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 +					}
 +				}
 
-@@ -1379,3 +1442,4 @@
+ 				if (tw_get_default_metadata(Get_Android_Root_Path().c_str()) != 0) {
+@@ -1378,5 +1446,6 @@
+ 				}
 
 -				if (check_digest > 0 && !twrpDigestDriver::Check_Digest(Full_Filename))
 +				if (part_settings.Part->Backup_Method != BM_DD && check_digest > 0 &&
 +				    !twrpDigestDriver::Check_Digest(Full_Filename))
  					return false;
-@@ -3295,9 +3359,9 @@
+ 				part_settings.partition_count++;
+@@ -3293,11 +3362,11 @@
+ }
+
 -void TWPartitionManager::Set_Active_Slot(const string& Slot) {
 +bool TWPartitionManager::Set_Active_Slot(const string& Slot) {
  	if (Slot != "A" && Slot != "B") {
@@ -135,7 +164,7 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 +		return true;
  	LOGINFO("Setting active slot %s\n", Slot.c_str());
  #ifdef AB_OTA_UPDATER
-@@ -3306,13 +3370,16 @@
+@@ -3306,13 +3375,16 @@
  		if (module == nullptr) {
  			LOGERR("Error getting bootctrl module.\n");
 +			return false;
@@ -154,7 +183,7 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 +			}
  		}
  		DataManager::SetValue("tw_active_slot", Slot); // Doing this outside of this if block may result in a seg fault because the DataManager may not be ready yet
-@@ -3320,8 +3387,10 @@
+@@ -3320,8 +3392,10 @@
  #else
  	LOGERR("Boot slot feature not present\n");
 +	return false;
@@ -165,17 +194,22 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 +	return true;
  }
  string TWPartitionManager::Get_Active_Slot_Suffix() {
-@@ -3650,3 +3719,4 @@
+@@ -3649,5 +3723,6 @@
+ 	}
  	superPartition->Backup_Display_Name += ")";
 -	superPartition->Can_Flash_Img = true;
 +	superPartition->Can_Flash_Img = false;
 +	superPartition->Mount_Read_Only = true;
  	superPartition->Current_File_System = "emmc";
-@@ -3656,2 +3726,3 @@
+ 	superPartition->Can_Be_Backed_Up = true;
+@@ -3655,4 +3730,5 @@
+ 	superPartition->Is_SubPartition = false;
  	superPartition->Setup_Image();
 +	superPartition->Update_Size(false);
  	Add_Partition(superPartition);
-@@ -3705,24 +3776,4 @@
+ 	PartitionManager.Output_Partition(superPartition);
+@@ -3704,26 +3780,6 @@
+
  void TWPartitionManager::Unlock_Block_Partitions() {
 -	int fd, OFF = 0;
 -
@@ -202,15 +236,34 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 +	// Keep the kernel's read-only policy on discovery and after sideload.
 +	LOGINFO("J706F: preserving block read-only flags\n");
  }
+
 diff --git a/partition.cpp b/partition.cpp
 --- a/partition.cpp
 +++ b/partition.cpp
-@@ -1696,3 +1696,3 @@
+@@ -42,4 +42,5 @@
+ #include "twcommon.h"
+ #include "partitions.hpp"
++#include "RecoveryPolicy.h"
+ #include "data.hpp"
+ #include "twrp-functions.hpp"
+@@ -1695,5 +1696,5 @@
+ 		if (Current_File_System == "exfat") {
  			LOGINFO("Mounting exfat failed, trying vfat...\n");
 -			if (mount(Actual_Block_Device.c_str(), Mount_Point.c_str(), "vfat", 0, NULL) != 0) {
 +			if (mount(Actual_Block_Device.c_str(), Mount_Point.c_str(), "vfat", flags, NULL) != 0) {
  				if (Display_Error)
-@@ -2805,5 +2805,6 @@
+ 					gui_msg(Msg(msg::kError, "fail_mount=Failed to mount '{1}' ({2})")(Mount_Point)(strerror(errno)));
+@@ -2099,4 +2100,9 @@
+
+ bool TWPartition::Restore(PartitionSettings *part_settings) {
++	if (!j706f::lab() || part_settings->adbbackup || Mount_Point != "/boot" ||
++	    Backup_Method != BM_DD || Get_Restore_File_System(part_settings) != "emmc") {
++		LOGERR("J706F: restore destination denied\n");
++		return false;
++	}
+ 	TWFunc::GUI_Operation_Text(TW_RESTORE_TEXT, Display_Name, gui_parse_text("{@restoring_hdr}"));
+ 	LOGINFO("Restore filename is: %s/%s\n", part_settings->Backup_Folder.c_str(), Backup_FileName.c_str());
+@@ -2805,5 +2811,6 @@
  	void* buffer = NULL;
  	unsigned long long backedup_size = 0;
 -	string srcfn, destfn;
@@ -218,7 +271,28 @@ diff --git a/partition.cpp b/partition.cpp
 +	const bool local_backup = !part_settings->adbbackup && part_settings->PM_Method == PM_BACKUP;
 
  	if (part_settings->PM_Method == PM_BACKUP) {
-@@ -2834,5 +2835,12 @@
+@@ -2816,14 +2823,10 @@
+ 	}
+ 	else {
+-#ifdef TW_ENABLE_BLKDISCARD
+-		BlkDiscard();
+-#endif
+-		destfn = Actual_Block_Device;
+-		if (part_settings->adbbackup) {
+-			srcfn = TW_ADB_RESTORE;
+-		} else {
+-			srcfn = part_settings->Backup_Folder + "/" + Backup_FileName;
+-			Remain = TWFunc::Get_File_Size(srcfn);
+-		}
++		if (part_settings->adbbackup || part_settings->PM_Method != PM_RESTORE)
++			return false;
++		destfn = j706f::kTarget;
++		srcfn = part_settings->Backup_Folder + "/" + Backup_FileName;
++		Remain = TWFunc::Get_File_Size(srcfn);
++		if (Remain != j706f::kBootBytes) return false;
+ 	}
+
+@@ -2834,5 +2837,14 @@
  	}
 
 -	dest_fd = open(destfn.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_LARGEFILE, S_IRUSR | S_IWUSR);
@@ -229,15 +303,12 @@ diff --git a/partition.cpp b/partition.cpp
 +	else if (local_backup)
 +		dest_fd = open(output.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_LARGEFILE, S_IRUSR | S_IWUSR);
 +	else
-+		dest_fd = open(output.c_str(), O_WRONLY | O_LARGEFILE);
++		dest_fd = j706f::openBootTarget(Mount_Point, Actual_Block_Device);
++	if (!local_backup && dest_fd < 0)
++		LOGERR("J706F: RAM target denied\n");
  	if (dest_fd < 0) {
  		gui_msg(Msg(msg::kError, "error_opening_strerr=Error opening: '{1}' ({2})")(destfn.c_str())(strerror(errno)));
-@@ -2875,24 +2883,37 @@
- 		if (part_settings->progress)
- 			part_settings->progress->UpdateSize(backedup_size);
- 		if (PartitionManager.Check_Backup_Cancel() != 0)
- 			goto exit;
- 	}
+@@ -2880,19 +2892,32 @@
  	if (part_settings->progress)
  		part_settings->progress->UpdateDisplayDetails(true);
 -	fsync(dest_fd);
@@ -328,7 +399,7 @@ diff --git a/gui/action.cpp b/gui/action.cpp
 +	int status = 0;
  	if (!simulate) {
  		if (PartitionManager.Find_Partition_By_Path("/vendor")) {
-@@ -1960,9 +1961,9 @@
+@@ -1960,10 +1961,10 @@
  			}
  		}
 -		PartitionManager.Set_Active_Slot(arg);
@@ -344,6 +415,7 @@ diff --git a/gui/action.cpp b/gui/action.cpp
 +	operation_end(status);
 +	return status;
  }
+
 diff --git a/mtp/ffs/mtp_MtpServer.cpp b/mtp/ffs/mtp_MtpServer.cpp
 --- a/mtp/ffs/mtp_MtpServer.cpp
 +++ b/mtp/ffs/mtp_MtpServer.cpp
@@ -430,3 +502,12 @@ diff --git a/data.cpp b/data.cpp
 +	mPersist.SetValue(TW_TIME_ZONE_GUIDST, "0");
  	mPersist.SetValue(TW_AUTO_REFLASHTWRP_VAR, "0");
  #ifdef TW_NO_FLASH_CURRENT_TWRP
+diff --git a/Android.mk b/Android.mk
+--- a/Android.mk
++++ b/Android.mk
+@@ -99,4 +99,5 @@
+
+ LOCAL_MODULE := recovery
++LOCAL_C_INCLUDES += device/lenovo/J706F/bootctrl
+
+ RECOVERY_API_VERSION := 3

@@ -58,6 +58,7 @@ int main(int argc, char **argv) {
         printf("/dev/block/dm-%u\n", minor(request.io.dev));
     }
     prepare();
+    request.io.flags = DM_READONLY_FLAG;
     request.io.data_size = request.io.data_start;
     // One 1 MiB TWRP transfer succeeds before the next read or write fails.
     target(0, create ? 2048 : 8192, "linear", "7:0 0");

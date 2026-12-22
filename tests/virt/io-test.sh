@@ -31,24 +31,31 @@ printf 'HEAD' | dd of="$image" conv=notrunc
 printf 'TAIL' | dd of="$image" bs=1 seek=2097152 conv=notrunc
 digest() { (cd "$folder"; sha256sum boot.emmc.win >boot.emmc.win.sha2); }
 digest
-blockdev --setrw "$target"
+# Exhaust a bounded tmpfs during restore, without unlocking the source.
+mkdir /tmp/j706f-lab
+mount -t tmpfs -o size=1m,mode=0700 tmpfs /tmp/j706f-lab
+scratch=/tmp/j706f-lab/boot.img
+truncate -s 4194304 "$scratch"
 timeout 60 twrp restore "$folder" B >/tmp/io-restore 2>&1 || true
 grep 'J706F: raw restore interrupted' /tmp/recovery.log
 if grep -q 'RESTORE COMPLETED' /tmp/recovery.log; then exit 1; fi
 sync
-test "$(head -c 4 /tmp/disk-boot_a)" = HEAD
-if cmp /tmp/disk-boot_a "$image"; then exit 1; fi
+test "$(head -c 4 "$scratch")" = HEAD
+if cmp "$scratch" "$image"; then exit 1; fi
 echo 'PASS interrupted restore reported failure after a partial write'
 
 # Repair the guest mapping and retry from a complete, verified source.
 cp /tmp/original "$image"
 digest
 /io-fault repair
+test "$(blockdev --getro "$target")" = 1
+umount /tmp/j706f-lab
+truncate -s 4194304 "$scratch"
 timeout 60 twrp restore "$folder" B
 sync
-blockdev --setro "$target"
+test "$(blockdev --getro "$target")" = 1
 grep 'RESTORE COMPLETED' /tmp/recovery.log
-cmp "$target" /tmp/original
+cmp "$scratch" /tmp/original
 timeout 60 twrp backup B retry
 (cd "$base/retry"; sha256sum -c boot.emmc.win.sha2)
 cmp "$base/retry/boot.emmc.win" /tmp/original

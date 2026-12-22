@@ -1,15 +1,10 @@
-# Only relax the simulated active boot target. Check identity, size, backing
-# file, and the guest marker before modifying the disposable loop device.
-case "$slot" in
-    _a) target=/dev/block/loop0;;
-    _b) target=/dev/block/loop1;;
-    *) exit 1;;
-esac
-test "$(readlink -f /dev/block/by-name/boot)" = "$target"
-test "$(cat /sys/class/block/${target##*/}/loop/backing_file)" = "/tmp/disk-boot$slot"
-test "$(blockdev --getsize64 "$target")" = 4194304
+# Recovery can only write an isolated RAM file. Keep both boot devices locked.
 grep -q 'androidboot.serialno=lab' /proc/cmdline
-blockdev --setrw "$target"
+test "$(getprop ro.boot.j706f_lab)" = 1
+test "$(blockdev --getro /dev/block/by-name/boot)" = 1
+mkdir -m 700 /tmp/j706f-lab
+target=/tmp/j706f-lab/boot.img
+truncate -s 4194304 "$target"
 printf 'TEST' | dd of="$target" conv=notrunc
 sync
 sha256sum "$target" > /tmp/altered
@@ -18,11 +13,17 @@ valid=/tmp/known-good
 cp "$win" "$valid"
 reject_restore() {
     count=$(grep -c "$1" /tmp/recovery.log || true)
-    timeout 60 twrp restore "$folder" B > /tmp/reject 2>&1 || true
+    timeout 60 twrp restore "$folder" "${3:-B}" > /tmp/reject 2>&1 || true
     sha256sum -c /tmp/altered
     test "$(grep -c "$1" /tmp/recovery.log)" -gt "$count"
     echo "PASS rejected $2"
 }
+reject_restore 'restore destination denied' mixed-targets BR
+mv "$target" /tmp/decoy
+ln -s /tmp/decoy "$target"
+reject_restore 'RAM target denied' linked-target
+unlink "$target"
+mv /tmp/decoy "$target"
 touch "$folder/.j706f-incomplete"
 reject_restore "refusing interrupted backup set" interrupted-set
 rm "$folder/.j706f-incomplete"
@@ -38,6 +39,6 @@ cp "$valid" "$win"
 (cd "$folder"; sha256sum boot.emmc.win >boot.emmc.win.sha2)
 timeout 60 twrp restore "$folder" B
 sync
-blockdev --setro "$target"
+test "$(blockdev --getro /dev/block/by-name/boot)" = 1
 cmp "$target" "$valid"
 echo "PASS TWRP restored exact boot image to $target"

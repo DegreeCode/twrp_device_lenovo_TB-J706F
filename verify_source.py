@@ -218,6 +218,11 @@ def check(args, tmp):
     else:
         require(files.get('twres/portrait.xml'), 'Alpha 2 portrait layout')
     beta = int(args.version.rsplit('-', 1)[1]) if args.version.startswith('beta1-') else 0
+    beta2 = int(args.version.rsplit('-', 1)[1]) if args.version.startswith('beta2-') else 0
+    if beta2:
+        beta = 11  # Keep the complete Beta 1 suite.
+        require(b'J706F: restore destination denied' in recovery and
+                b'J706F: RAM target denied' in recovery, 'missing restore write policy')
     media = beta > 0 or args.version in ('alpha5-media1', 'alpha5-media2')
     if beta or args.version == 'alpha5-media2':
         require(b'J706F: preserving block read-only flags' in recovery, 'block protection')
@@ -265,7 +270,7 @@ def check(args, tmp):
         require(b'J706F: recovery clock from' in recovery and b'JST-9;JSTDT' in recovery,
                 'missing recovery clock fix')
         calibration = ROOT / 'prebuilt/j706f-rtc'
-        if calibration.is_file():
+        if calibration.is_file() and (not beta2 or "j706f-rtc" in files):
             raw = calibration.read_bytes()
             require(re.fullmatch(rb'[0-9]{1,10} [0-9]{10}\n', raw) and files.get('j706f-rtc') == raw,
                     'invalid or mismatched RTC calibration')
@@ -299,7 +304,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5', 'beta1-6', 'beta1-7', 'beta1-8', 'beta1-9', 'beta1-10', 'beta1-11'], default='beta1-11')
+    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5', 'beta1-6', 'beta1-7', 'beta1-8', 'beta1-9', 'beta1-10', 'beta1-11', 'beta2-1'], default='beta2-1')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:

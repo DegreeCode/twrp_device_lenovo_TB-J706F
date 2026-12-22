@@ -239,8 +239,9 @@ def main():
         )
         cmdline = "console=ttyAMA0 loglevel=3 audit=0 panic=1 androidboot.hardware=qcom androidboot.slot_suffix=_a androidboot.selinux=permissive androidboot.mode=recovery androidboot.serialno=lab"
         cmdline = cmdline.replace("slot_suffix=_a", "slot_suffix=_" + args.slot)
+        cmdline += " androidboot.j706f_lab=1"
         if args.client:
-            cmdline += " androidboot.j706f_lab=1 androidboot.verifiedbootstate=orange"
+            cmdline += " androidboot.verifiedbootstate=orange"
         log = args.out / "console.log"
         with log.open("wb") as stream:
             result = subprocess.run(

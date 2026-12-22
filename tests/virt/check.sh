@@ -32,7 +32,7 @@ grep -m1 'Starting TWRP' /tmp/recovery.log
 grep -q "Set page: 'main2'" /tmp/recovery.log
 health_pid=
 case "$(getprop ro.twrp.version)" in
-    *-J706F-beta1-[56789]*|*-J706F-beta1-1[01]*)
+    *-J706F-beta1-[56789]*|*-J706F-beta1-1[01]*|*-J706F-beta2-*)
         test "$(getprop hwservicemanager.ready)" = true
         test "$(getprop init.svc.health-hal-2-1)" = running
         health_pid=$(getprop init.svc_debug_pid.health-hal-2-1)
@@ -102,6 +102,10 @@ else
     . /restore.sh
     . /zip.sh
 fi
+for part in boot_a boot_b recovery_a recovery_b dtbo_a dtbo_b vbmeta_a vbmeta_b vbmeta_system_a vbmeta_system_b metadata userdata misc super persist; do
+    test "$(blockdev --getro /dev/block/by-name/$part)" = 1
+done
+echo 'PASS all 15 internal devices stayed read-only'
 sha256sum -c /tmp/before
 if [ -n "$health_pid" ]; then
     test "$(getprop init.svc.health-hal-2-1)" = running
