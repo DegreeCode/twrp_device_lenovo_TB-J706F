@@ -52,6 +52,7 @@ for name in system system_ext product vendor; do
 done
 echo "PASS active slot $slot and four read-only logical partitions"
 cd /
+. /backup.sh
 sha256sum -c /tmp/before
 touch /tmp/passed
 echo 'LAB PASS'

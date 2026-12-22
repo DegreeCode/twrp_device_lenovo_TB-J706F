@@ -73,7 +73,7 @@ def check_alpha3(files):
     print('Verified landscape theme and both GT7386 configuration paths.')
 
 
-def check_dynamic_partitions(files, usb_otg, media):
+def check_dynamic_partitions(files, usb_otg, media, backups):
     require(b'ro.boot.dynamic_partitions=true\n' in files['prop.default'], 'dynamic partitions')
     require(b'service lpdumpd /system/bin/lpdumpd' in files['system/etc/init/lpdumpd.rc'],
             'lpdump binder service')
@@ -83,7 +83,12 @@ def check_dynamic_partitions(files, usb_otg, media):
             'automatic Binder service manager startup')
     fstab = files['system/etc/recovery.fstab']
     if media:
-        require(fstab == (ROOT / 'recovery/recovery.fstab').read_bytes(), 'recovery fstab')
+        expected = (ROOT / 'recovery/recovery.fstab').read_bytes()
+        if not backups:
+            require(hashlib.sha256(fstab).hexdigest() ==
+                    'c924f88e57669a1be762fc5efa664bc3dfcfb9c185bebc0771f51c9f3ae4e4a8', 'pre-backup recovery fstab')
+        else:
+            require(fstab == expected, 'recovery fstab')
         require('system/bin/exfat-fuse' not in files, 'expected the kernel exFAT driver')
     elif usb_otg:
         require(hashlib.sha256(fstab).hexdigest() ==
@@ -93,11 +98,11 @@ def check_dynamic_partitions(files, usb_otg, media):
         require(hashlib.sha256(fstab).hexdigest() ==
                 'be938d0e8515a27e661a31d3f995b749aae994fa18f7614da1d1e9d947d90638',
                 'Alpha 4 recovery fstab')
-    check_partition_map(fstab.decode(), usb_otg, media)
+    check_partition_map(fstab.decode(), usb_otg, media, backups)
     print('Verified active-slot fstab, logical mount policy, lpdump and fastbootd.')
 
 
-def check_partition_map(text, usb_otg=False, media=False):
+def check_partition_map(text, usb_otg=False, media=False, backups=False):
     logical = {'system', 'system_ext', 'vendor', 'product'}
     physical = {'boot', 'recovery', 'dtbo', 'vbmeta', 'vbmeta_system'}
     seen = set()
@@ -130,7 +135,7 @@ def check_partition_map(text, usb_otg=False, media=False):
             else:
                 require(name in physical and fs == 'emmc', mount)
                 require(device == '/dev/block/by-name/' + name, device)
-                require(flags == 'flags=slotselect;flashimg=0;backup=0', name)
+                require(flags == f'flags=slotselect;flashimg=0;backup={int(backups)}', name)
         require(name not in seen, 'duplicate ' + name)
         seen.add(name)
     expected = logical | physical | {'external_sd'}
@@ -199,6 +204,8 @@ def check(args, tmp):
         require(b'J706F: preserving block read-only flags' in recovery, 'block protection')
     if beta:
         require(b'J706F: internal block devices protected' in recovery, 'missing internal write guard')
+    if beta >= 2:
+        require(b'J706F: requiring SHA-256 backup digests' in recovery, 'missing backup policy')
     usb_otg = media or args.version in ('alpha5', 'alpha5-hal1')
     dynamic = usb_otg or args.version == 'alpha4'
     tools = ('lpdump', 'lpdumpd', 'servicemanager', 'fastbootd') if dynamic else ()
@@ -221,7 +228,7 @@ def check(args, tmp):
                 '6010e65174aef1ccb13f906ff92e694b0009309e6e13b73e39dbf95c3e99bd0a',
                 'Alpha 2-4 USB init')
     if dynamic:
-        check_dynamic_partitions(files, usb_otg, media)
+        check_dynamic_partitions(files, usb_otg, media, beta >= 2)
     else:
         require(hashlib.sha256(files['system/etc/recovery.fstab']).hexdigest() ==
                 'a25cc17bd3fd45636a56314faddd878c8ebd88d7dcc4fe38cafc279e6e316fb9',
@@ -233,7 +240,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1'], default='beta1-1')
+    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2'], default='beta1-2')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:
