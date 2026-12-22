@@ -2,12 +2,26 @@
 exec >/dev/console 2>&1
 set -eu
 finish() {
-    if [ ! -e /tmp/passed ]; then tail -65 /tmp/recovery.log; fi
+    if [ ! -e /tmp/passed ]; then tail -80 /tmp/recovery.log; fi
     echo o >/proc/sysrq-trigger
 }
 trap finish EXIT
 grep -q 'androidboot.serialno=lab' /proc/cmdline
-for i in $(seq 1 30); do
+if [ -f /omit-misc ]; then
+    for i in $(seq 1 30); do
+        if grep -q 'Failing out of recovery due to problem with fstab' /tmp/recovery.log; then break; fi
+        sleep 1
+    done
+    grep -m1 'J706F: cannot protect misc' /tmp/recovery.log
+    grep -m1 'Failing out of recovery due to problem with fstab' /tmp/recovery.log
+    if grep -q "Set page: 'main2'" /tmp/recovery.log; then exit 1; fi
+    sha256sum -c /tmp/before
+    echo 'PASS refused incomplete partition map'
+    touch /tmp/passed
+    echo 'LAB PASS'
+    exit 0
+fi
+for i in $(seq 1 45); do
     if grep -q "Set page: 'main2'" /tmp/recovery.log; then break; fi
     sleep 1
 done
@@ -15,14 +29,29 @@ grep -m1 'Starting TWRP' /tmp/recovery.log
 grep -q "Set page: 'main2'" /tmp/recovery.log
 timeout 20 twrp cmd "echo ready >/tmp/probe"
 test "$(cat /tmp/probe)" = ready
-test "$(cat /sys/class/block/loop0/loop/backing_file)" = /tmp/boot_a
-ro=$(blockdev --getro /dev/block/loop0)
-echo "LAB boot read-only=$ro"
-test "$ro" = 1
-if printf 'BAD' | dd of=/dev/block/loop0 conv=notrunc 2>/tmp/rejection; then exit 1; fi
-cat /tmp/rejection
-sha256sum -c /tmp/before
+test "$(wc -l </tmp/before)" = 14
+cd /dev/block/by-name
+for part in boot_a boot_b recovery_a recovery_b dtbo_a dtbo_b vbmeta_a vbmeta_b vbmeta_system_a vbmeta_system_b metadata userdata misc super; do
+    test "$(blockdev --getro "$part")" = 1
+done
+test "$(blockdev --getro /dev/block/loop2)" = 0
+grep -q 'J706F: internal block devices protected' /tmp/recovery.log
 grep -q 'J706F: preserving block read-only flags' /tmp/recovery.log
-echo 'PASS read-only flag survived TWRP startup and blocked a write'
+echo 'PASS protected 14 internal devices; scratch storage remains writable'
+for part in boot_a boot_b super; do
+    if printf 'BAD' | dd of="$part" conv=notrunc 2>/tmp/rejection; then exit 1; fi
+    cat /tmp/rejection
+done
+slot=$(getprop ro.boot.slot_suffix)
+test "$(readlink -f boot)" = "$(readlink -f boot$slot)"
+for name in system system_ext product vendor; do
+    link=$(readlink -f "/dev/block/mapper/$name$slot")
+    test -b "$link"
+    test "$(cat /sys/class/block/${link##*/}/dm/name)" = "$name$slot"
+    test "$(blockdev --getro "$link")" = 1
+done
+echo "PASS active slot $slot and four read-only logical partitions"
+cd /
+sha256sum -c /tmp/before
 touch /tmp/passed
 echo 'LAB PASS'

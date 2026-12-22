@@ -1,13 +1,50 @@
 diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 --- a/partitionmanager.cpp
 +++ b/partitionmanager.cpp
-@@ -3654,4 +3654,5 @@ void TWPartitionManager::Setup_Super_Partition() {
- 	superPartition->Is_SubPartition = false;
+@@ -265,3 +265,32 @@
+
++// Apply the J706F inspection policy before creating any logical devices.
++static bool ProtectJ706FPartitions() {
++	const char* names[] = {
++		"boot_a", "boot_b", "recovery_a", "recovery_b", "dtbo_a", "dtbo_b",
++		"vbmeta_a", "vbmeta_b", "vbmeta_system_a", "vbmeta_system_b",
++		"super", "metadata", "userdata", "misc"
++	};
++	for (const char* name : names) {
++		const std::string path = std::string("/dev/block/by-name/") + name;
++		int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
++		for (int i = 0; fd < 0 && errno == ENOENT && i < 50; ++i) {
++			usleep(100000);
++			fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
++		}
++		struct stat st = {};
++		int lock = 1, state = 0;
++		bool ok = fd >= 0 && fstat(fd, &st) == 0 && S_ISBLK(st.st_mode) &&
++			ioctl(fd, BLKROSET, &lock) == 0 && ioctl(fd, BLKROGET, &state) == 0 && state == 1;
++		if (fd >= 0) close(fd);
++		if (!ok) {
++			LOGERR("J706F: cannot protect %s\n", name);
++			return false;
++		}
++	}
++	LOGINFO("J706F: internal block devices protected\n");
++	return true;
++}
++
+ int TWPartitionManager::Process_Fstab(string Fstab_Filename, bool Display_Error, bool recovery_mode) {
++	if (!ProtectJ706FPartitions()) return false;
+ 	FILE *fstabFile;
+@@ -3650,3 +3679,4 @@
+ 	superPartition->Backup_Display_Name += ")";
+-	superPartition->Can_Flash_Img = true;
++	superPartition->Can_Flash_Img = false;
++	superPartition->Mount_Read_Only = true;
+ 	superPartition->Current_File_System = "emmc";
+@@ -3656,2 +3686,3 @@
  	superPartition->Setup_Image();
 +	superPartition->Update_Size(false);
  	Add_Partition(superPartition);
- 	PartitionManager.Output_Partition(superPartition);
-@@ -3705,24 +3706,4 @@
+@@ -3705,24 +3736,4 @@
  void TWPartitionManager::Unlock_Block_Partitions() {
 -	int fd, OFF = 0;
 -
@@ -37,9 +74,7 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 diff --git a/partition.cpp b/partition.cpp
 --- a/partition.cpp
 +++ b/partition.cpp
-@@ -1694,5 +1694,5 @@ bool TWPartition::Mount(bool Display_Error) {
- #ifdef TW_NO_EXFAT_FUSE
- 		if (Current_File_System == "exfat") {
+@@ -1696,3 +1696,3 @@
  			LOGINFO("Mounting exfat failed, trying vfat...\n");
 -			if (mount(Actual_Block_Device.c_str(), Mount_Point.c_str(), "vfat", 0, NULL) != 0) {
 +			if (mount(Actual_Block_Device.c_str(), Mount_Point.c_str(), "vfat", flags, NULL) != 0) {

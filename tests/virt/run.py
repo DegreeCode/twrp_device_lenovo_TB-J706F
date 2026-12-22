@@ -19,6 +19,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
 from build import entries
+from super import super_image
 
 
 def append(out, name, body, mode=0o100644):
@@ -72,6 +73,10 @@ def main():
     ap.add_argument("image", type=Path)
     ap.add_argument("--kernel", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--slot", choices=["a", "b"], default="a")
+    ap.add_argument(
+        "--missing", action="store_true", help="test refusal with no misc device"
+    )
     args = ap.parse_args()
     if not args.image.is_file() or not args.kernel.is_file():
         ap.error("only regular kernel and image files are accepted")
@@ -80,7 +85,7 @@ def main():
         tmp = Path(tmp).resolve()
         fs = tmp / "storage.img"
         with fs.open("xb") as f:
-            f.truncate(96 * 1024 * 1024)
+            f.truncate(56 * 1024 * 1024)
         subprocess.run(
             [
                 "mke2fs",
@@ -95,10 +100,13 @@ def main():
             check=True,
         )
         extra = {
+            "super.img": super_image(tmp),
             "storage.img": fs.read_bytes(),
             "setup.sh": (HERE / "setup.sh").read_bytes(),
             "check.sh": (HERE / "check.sh").read_bytes(),
         }
+        if args.missing:
+            extra["omit-misc"] = b"1"
         rd = tmp / "initrd.gz"
         rd.write_bytes(ramdisk(args.image, extra))
         base = [
@@ -167,6 +175,7 @@ def main():
             check=True,
         )
         cmdline = "console=ttyAMA0 loglevel=3 audit=0 panic=1 androidboot.hardware=qcom androidboot.slot_suffix=_a androidboot.selinux=permissive androidboot.mode=recovery androidboot.serialno=lab"
+        cmdline = cmdline.replace("slot_suffix=_a", "slot_suffix=_" + args.slot)
         log = args.out / "console.log"
         with log.open("wb") as stream:
             result = subprocess.run(

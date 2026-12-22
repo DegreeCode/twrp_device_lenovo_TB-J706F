@@ -193,9 +193,12 @@ def check(args, tmp):
         check_alpha3(files)
     else:
         require(files.get('twres/portrait.xml'), 'Alpha 2 portrait layout')
-    media = args.version in ('alpha5-media1', 'alpha5-media2')
-    if args.version == 'alpha5-media2':
+    beta = int(args.version[-1]) if args.version.startswith('beta1-') else 0
+    media = beta > 0 or args.version in ('alpha5-media1', 'alpha5-media2')
+    if beta or args.version == 'alpha5-media2':
         require(b'J706F: preserving block read-only flags' in recovery, 'block protection')
+    if beta:
+        require(b'J706F: internal block devices protected' in recovery, 'missing internal write guard')
     usb_otg = media or args.version in ('alpha5', 'alpha5-hal1')
     dynamic = usb_otg or args.version == 'alpha4'
     tools = ('lpdump', 'lpdumpd', 'servicemanager', 'fastbootd') if dynamic else ()
@@ -230,7 +233,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2'], default='alpha5-media2')
+    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1'], default='beta1-1')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:
