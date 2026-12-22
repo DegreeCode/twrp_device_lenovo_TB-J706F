@@ -35,6 +35,8 @@ FULL = COMMON + (
     "PASS rejected corrupt-backup",
     "PASS rejected truncated-backup",
     "PASS TWRP restored exact boot image",
+    "PASS read-only OTA valid",
+    "PASS sideload OTA inspected without application",
     "PASS malformed ZIP rejected",
     "PASS failing updater produced no success marker",
     "PASS local ZIP updater ran once",
@@ -60,6 +62,7 @@ def cases(helper):
             f"Slot UI before={slot} target={other} result={other}:0:successful",
             "PASS slot UI reported success",
         )
+    yield "policy", ["--policy-only"], COMMON + ("PASS default policy refused restore",)
     yield "images", ["--images"], ("PASS rejected image changed", "PASS valid image staged in RAM only")
     yield "io", ["--io-fault", helper], COMMON + (
         "PASS interrupted backup",

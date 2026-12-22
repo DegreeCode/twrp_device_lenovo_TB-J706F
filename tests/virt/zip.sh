@@ -17,6 +17,12 @@ timeout 80 twrp sideload >/tmp/reject-sideload.log 2>&1 || true
 test "$(cat /tmp/installed)" = /good.zip
 grep -E 'J706F: sideload install result=[1-9]' /tmp/recovery.log
 echo 'PASS malformed sideload rejected'
+cp /ota-valid.zip /tmp/lab.zip
+n=$(grep -c 'J706F: OTA envelope verified' /tmp/recovery.log)
+timeout 80 twrp sideload >/tmp/sideload-ota 2>&1 || true
+test "$(grep -c 'J706F: OTA envelope verified' /tmp/recovery.log)" -gt "$n"
+test "$(wc -l </tmp/installed)" = 1
+echo 'PASS sideload OTA inspected without application'
 cp /good.zip /tmp/lab.zip
 if test -e /tmp/lab.trace; then rm /tmp/lab.trace; fi
 timeout 80 twrp sideload

@@ -229,6 +229,10 @@ def check(args, tmp):
     if beta2 >= 3:
         require(b'J706F: image operation denied' in recovery and
                 b'J706F: staged boot image in RAM only' in recovery, 'missing image gate')
+    if beta2 >= 4:
+        require(b'J706F: OTA envelope verified' in recovery and
+                b'J706F: ZIP installation blocked by read-only policy' in recovery,
+                'missing read-only OTA gate')
     media = beta > 0 or args.version in ('alpha5-media1', 'alpha5-media2')
     if beta or args.version == 'alpha5-media2':
         require(b'J706F: preserving block read-only flags' in recovery, 'block protection')
@@ -310,7 +314,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5', 'beta1-6', 'beta1-7', 'beta1-8', 'beta1-9', 'beta1-10', 'beta1-11', 'beta2-1', 'beta2-2', 'beta2-3'], default='beta2-3')
+    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5', 'beta1-6', 'beta1-7', 'beta1-8', 'beta1-9', 'beta1-10', 'beta1-11', 'beta2-1', 'beta2-2', 'beta2-3', 'beta2-4'], default='beta2-4')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:

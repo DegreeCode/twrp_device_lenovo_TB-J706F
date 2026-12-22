@@ -24,4 +24,5 @@ def image_actions(layout):
     marker = b'<page name="main2">'
     if layout.count(marker) != 1:
         raise ValueError("missing TWRP home page")
-    return layout.replace(marker, marker + ET.tostring(action))
+    page = b'<page name="lab_images">' + ET.tostring(action) + b"</page>"
+    return layout.replace(marker, page + marker)

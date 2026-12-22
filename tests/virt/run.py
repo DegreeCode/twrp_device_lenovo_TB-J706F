@@ -24,6 +24,7 @@ from build import entries
 from super import super_image
 from slots import fixtures, slot_ui
 from images import image_actions
+from ota import packages
 
 
 def append(out, name, body, mode=0o100644):
@@ -116,7 +117,11 @@ def main():
     ap.add_argument("--slot-ui", action="store_true", help="exercise the slot button and completion page")
     ap.add_argument("--io-fault", type=Path, help="static ARM64 guest mapper fault helper")
     ap.add_argument("--images", action="store_true", help="exercise RAM image validation")
+    ap.add_argument("--policy-only", action="store_true", help="test default read-only policy")
     args = ap.parse_args()
+    if args.policy_only and (args.slot_ui or args.images or args.io_fault or
+                             args.missing or args.missing_persist or args.empty_target):
+        ap.error("--policy-only requires a normal partition map")
     if args.images and (not args.client or args.slot != "a" or args.slot_ui or args.io_fault
                         or args.missing or args.missing_persist or args.mock_lun or args.empty_target):
         ap.error("--images needs --client and a normal A fixture")
@@ -161,6 +166,11 @@ def main():
         extra["zip.sh"] = (HERE / "zip.sh").read_bytes()
         extra["good.zip"] = extra["fail.zip"] = package()
         extra["bad.zip"] = extra["good.zip"][:-32]
+        if args.policy_only:
+            extra["policy.sh"] = (HERE / "policy.sh").read_bytes()
+        else:
+            extra["ota.sh"] = (HERE / "ota.sh").read_bytes()
+            extra.update(packages((HERE / "updater.sh").read_bytes()))
         if args.client:
             extra.update(fixtures(args.slot, args.client))
             extra["slot-test.sh"] = (HERE / "slot-test.sh").read_bytes()
@@ -248,7 +258,8 @@ def main():
         )
         cmdline = "console=ttyAMA0 loglevel=3 audit=0 panic=1 androidboot.hardware=qcom androidboot.slot_suffix=_a androidboot.selinux=permissive androidboot.mode=recovery androidboot.serialno=lab"
         cmdline = cmdline.replace("slot_suffix=_a", "slot_suffix=_" + args.slot)
-        cmdline += " androidboot.j706f_lab=1"
+        if not args.policy_only:
+            cmdline += " androidboot.j706f_lab=1"
         if args.client:
             cmdline += " androidboot.verifiedbootstate=orange"
         log = args.out / "console.log"

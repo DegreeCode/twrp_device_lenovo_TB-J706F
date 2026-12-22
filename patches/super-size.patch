@@ -677,3 +677,128 @@ diff --git a/Android.mk b/Android.mk
 +LOCAL_C_INCLUDES += device/lenovo/J706F/bootctrl
 
  RECOVERY_API_VERSION := 3
+diff --git a/twrpinstall/twinstall.cpp b/twrpinstall/twinstall.cpp
+--- a/twrpinstall/twinstall.cpp
++++ b/twrpinstall/twinstall.cpp
+@@ -22,4 +22,9 @@
+ #endif
+
++#include <algorithm>
++#include <map>
++#include <sstream>
++#include <openssl/base64.h>
++#include <openssl/sha.h>
+ #include <ctype.h>
+ #include <errno.h>
+@@ -239,4 +244,102 @@
+ }
+
++namespace {
++
++using Fields = std::map<std::string, std::string>;
++
++bool ReadOtaFields(ZipArchiveHandle zip, const ZipEntry64& entry, Fields& fields) {
++	if (!entry.uncompressed_length || entry.uncompressed_length > 65536) return false;
++	std::string text(entry.uncompressed_length, '\0');
++	if (ExtractToMemory(zip, &entry, reinterpret_cast<uint8_t*>(&text[0]), text.size()) ||
++	    text.find('\0') != std::string::npos) return false;
++	std::istringstream lines(text);
++	std::string line;
++	while (std::getline(lines, line)) {
++		if (!line.empty() && line.back() == '\r') line.pop_back();
++		if (line.empty()) continue;
++		const auto sep = line.find('=');
++		if (!sep || sep == std::string::npos ||
++		    !fields.emplace(line.substr(0, sep), line.substr(sep + 1)).second) return false;
++	}
++	return true;
++}
++
++uint64_t ReadBigEndian(const uint8_t* data, size_t count) {
++	uint64_t value = 0;
++	while (count--) value = (value << 8) | *data++;
++	return value;
++}
++
++bool MatchOtaHash(SHA256_CTX* context, const std::string& expected) {
++	uint8_t digest[SHA256_DIGEST_LENGTH];
++	uint8_t text[45];
++	SHA256_Final(digest, context);
++	const auto length = EVP_EncodeBlock(text, digest, sizeof(digest));
++	return length == 44 && expected == std::string(reinterpret_cast<char*>(text), length);
++}
++
++// Inspect the stored CrAU envelope without extracting files or starting
++// update_engine. Matching checksums do not authenticate an OTA.
++bool CheckOtaPayload(Package* package, const ZipEntry64& entry, Fields& fields) {
++	const uint64_t size = entry.uncompressed_length;
++	uint8_t header[24];
++	if (entry.method != kCompressStored || entry.offset < 0 || size < sizeof(header) ||
++	    entry.compressed_length != size || size > package->GetPackageSize() ||
++	    uint64_t(entry.offset) > package->GetPackageSize() - size ||
++	    fields["FILE_SIZE"] != std::to_string(size) ||
++	    !package->ReadFullyAtOffset(header, sizeof(header), entry.offset) ||
++	    memcmp(header, "CrAU", 4) || ReadBigEndian(header + 4, 8) != 2) return false;
++	const uint64_t manifest = ReadBigEndian(header + 12, 8);
++	const uint64_t signature = ReadBigEndian(header + 20, 4);
++	if (!manifest || manifest > size - sizeof(header)) return false;
++	const uint64_t metadata = sizeof(header) + manifest;
++	if (signature > size - metadata || fields["METADATA_SIZE"] != std::to_string(metadata))
++		return false;
++
++	SHA256_CTX full, meta;
++	SHA256_Init(&full);
++	SHA256_Init(&meta);
++	std::vector<uint8_t> buf(65536);
++	for (uint64_t pos = 0; pos < size; ) {
++		const auto count = std::min<uint64_t>(buf.size(), size - pos);
++		if (!package->ReadFullyAtOffset(buf.data(), count, entry.offset + pos)) return false;
++		SHA256_Update(&full, buf.data(), count);
++		if (pos < metadata) SHA256_Update(&meta, buf.data(), std::min(count, metadata - pos));
++		pos += count;
++	}
++	return MatchOtaHash(&full, fields["FILE_HASH"]) && MatchOtaHash(&meta, fields["METADATA_HASH"]);
++}
++
++bool AllowLabUpdater(Package* package, ZipArchiveHandle zip) {
++	ZipEntry64 payload{}, props{}, metadata{}, updater{}, proto{};
++	const bool has_payload = FindEntry(zip, "payload.bin", &payload) == 0;
++	const bool has_props = FindEntry(zip, AB_OTA, &props) == 0;
++	const bool has_metadata = FindEntry(zip, "META-INF/com/android/metadata", &metadata) == 0;
++	const bool has_binary = FindEntry(zip, UPDATE_BINARY_NAME, &updater) == 0;
++	const bool has_proto = FindEntry(zip, "META-INF/com/android/metadata.pb", &proto) == 0;
++	if (has_payload || has_props || has_metadata || has_proto) {
++		Fields info, properties;
++		if (has_binary || !has_payload || !has_props || !has_metadata ||
++		    !ReadOtaFields(zip, metadata, info) || info["ota-type"] != "AB" ||
++		    info["ota-wipe"] == "yes" || info["ota-downgrade"] == "yes") {
++			LOGERR("J706F: unsupported OTA package layout\n");
++		} else if (info["pre-device"] != "J706F") {
++			LOGERR("J706F: OTA device mismatch\n");
++		} else if (!ReadOtaFields(zip, props, properties) ||
++		           !CheckOtaPayload(package, payload, properties)) {
++			LOGERR("J706F: invalid OTA payload\n");
++		} else {
++			LOGINFO("J706F: OTA envelope verified, installation disabled\n");
++		}
++		return false;
++	}
++	char serial[PROPERTY_VALUE_MAX]{}, lab[PROPERTY_VALUE_MAX]{};
++	property_get("ro.boot.serialno", serial, "");
++	property_get("ro.boot.j706f_lab", lab, "");
++	return has_binary && !strcmp(serial, "lab") && !strcmp(lab, "1");
++}
++
++}  // namespace
++
+ int TWinstall_zip(const char* path, int* wipe_cache, bool check_for_digest) {
+ 	int ret_val, zip_verify = 1, unmount_system = 1, reflashtwrp = 0;
+@@ -294,3 +397,8 @@
+ 	if (!Zip) {
+ 		return INSTALL_CORRUPT;
++	}
++
++	if (!AllowLabUpdater(package.get(), Zip)) {
++		LOGERR("J706F: ZIP installation blocked by read-only policy\n");
++		return INSTALL_ERROR;
+ 	}

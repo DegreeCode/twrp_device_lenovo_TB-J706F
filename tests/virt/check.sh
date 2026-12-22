@@ -40,6 +40,7 @@ case "$(getprop ro.twrp.version)" in
         ;;
 esac
 if [ -f /image-probe.sh ]; then
+    timeout 30 twrp changepage=lab_images
     for i in $(seq 1 80); do
         if [ "$(getprop lab.image.done)" = 1 ]; then break; fi
         sleep 1
@@ -63,6 +64,7 @@ if [ -f /image-probe.sh ]; then
     exit 0
 fi
 if [ -e /ui-target ]; then
+    timeout 30 twrp changepage=lab_slot
     for i in $(seq 1 30); do
         if [ -n "$(getprop lab.slot.result)" ]; then break; fi
         sleep 1
@@ -72,7 +74,7 @@ if [ -e /ui-target ]; then
     result=$(getprop lab.slot.result)
     echo "Slot UI before=$before target=$target result=$result"
     grep -q "Set page: 'action_complete'" /tmp/recovery.log
-    grep -q "Setting active slot $target" /tmp/recovery.log
+    test "$(grep -c "Setting active slot $target" /tmp/recovery.log)" = 1
     test "_$(echo "$before" | tr AB ab)" = "$(getprop ro.boot.slot_suffix)"
     if [ -e /mock-lun ] || [ -e /empty-target ]; then
         test "$result" = "$before:1:failed"
@@ -117,12 +119,15 @@ for name in system system_ext product vendor; do
 done
 echo "PASS active slot $slot and four read-only logical partitions"
 cd /
-if [ -f /io-test.sh ]; then
+if [ -f /policy.sh ]; then
+    . /policy.sh
+elif [ -f /io-test.sh ]; then
     sh /io-test.sh
 else
     if [ -f /slot-test.sh ]; then sh /slot-test.sh; fi
     . /backup.sh
     . /restore.sh
+    . /ota.sh
     . /zip.sh
 fi
 for part in boot_a boot_b recovery_a recovery_b dtbo_a dtbo_b vbmeta_a vbmeta_b vbmeta_system_a vbmeta_system_b metadata userdata misc super persist; do

@@ -64,12 +64,13 @@ def slot_ui(layout, target):
     before = ET.Element("action", function="set")
     before.text = "property.lab.slot.before=%tw_active_slot%"
     actions.insert(0, before)
-    # Inject just the probes, preserving the original theme and its formatting.
+    # A startup theme reload can enter main2 twice. Trigger the button
+    # from a separate guest page after the main GUI is accepting commands.
     start = b'<page name="main2">'
     end = b'<page name="action_complete">'
     if layout.count(start) != 1 or layout.count(end) != 1:
         raise ValueError("missing recovery pages")
-    trigger = b"<action>" + ET.tostring(actions) + b"</action>"
+    trigger = b'<page name="lab_slot"><action>' + ET.tostring(actions) + b"</action></page>"
     observers = bytearray()
     page = root.find(".//page[@name='action_complete']")
     for text in page.findall("text"):
@@ -84,4 +85,4 @@ def slot_ui(layout, target):
         result = ET.SubElement(observer, "action", function="set")
         result.text = "property.lab.slot.result=%tw_active_slot%:%tw_operation_status%:" + label
         observers.extend(ET.tostring(observer))
-    return layout.replace(start, start + trigger).replace(end, end + observers)
+    return layout.replace(start, trigger + start).replace(end, end + observers)
