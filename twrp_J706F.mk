@@ -22,3 +22,7 @@ PRODUCT_COPY_FILES += \
 PRODUCT_COPY_FILES += \
     device/lenovo/J706F/prebuilt/goodix_cfg_group.bin:recovery/root/lib/firmware/goodix_cfg_group.bin \
     device/lenovo/J706F/prebuilt/goodix_cfg_group.bin:recovery/root/vendor/firmware/goodix_cfg_group.bin
+
+# lpdumpd needs the framework Binder service manager even without FBE.
+PRODUCT_COPY_FILES += \
+    bootable/recovery/etc/init/servicemanager.rc:recovery/root/system/etc/init/servicemanager.rc

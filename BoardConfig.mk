@@ -45,7 +45,17 @@ TW_DEFAULT_BRIGHTNESS := 200
 TW_EXCLUDE_TWRPAPP := true
 TW_EXCLUDE_MTP := true
 TW_EXCLUDE_DEFAULT_USB_INIT := true
-TW_EXCLUDE_LPDUMP := true
+# Match the two S630601 LP groups on the shared 12 GiB super device.
+BOARD_SUPER_PARTITION_SIZE := 12884901888
+BOARD_SUPER_PARTITION_GROUPS := qti_dynamic_partitions
+BOARD_QTI_DYNAMIC_PARTITIONS_SIZE := 6438256640
+BOARD_QTI_DYNAMIC_PARTITIONS_PARTITION_LIST := system system_ext product vendor
+
+# Use only the recovery fstab. Do not import data or metadata from Android.
+TW_SKIP_ADDITIONAL_FSTAB := true
+TW_EXCLUDE_APEX := true
+TW_INCLUDE_FASTBOOTD := true
+TW_INCLUDE_LPDUMP := true
 TW_EXCLUDE_LPTOOLS := true
 TW_NO_SCREEN_BLANK := true
-TW_DEVICE_VERSION := J706F-alpha3
+TW_DEVICE_VERSION := J706F-alpha4
