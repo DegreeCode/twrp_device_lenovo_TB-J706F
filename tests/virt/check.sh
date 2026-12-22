@@ -119,8 +119,13 @@ for name in system system_ext product vendor; do
 done
 echo "PASS active slot $slot and four read-only logical partitions"
 cd /
+if [ -f /fscrypt.sh ]; then
+    sh /fscrypt.sh
+fi
 if [ -f /isolation.sh ]; then
     sh /isolation.sh
+elif [ -f /fscrypt.sh ]; then
+    : # standalone encryption test
 elif [ -f /super-test.sh ]; then
     sh /super-test.sh
 elif [ -f /media.sh ]; then

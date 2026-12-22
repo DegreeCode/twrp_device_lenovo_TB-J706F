@@ -98,7 +98,7 @@ def ramdisk(image, extra, peer):
         out.extend(h[:54] + b"%08x" % len(body) + h[62:] + body)
         out.extend(bytes(-len(out) % 4))
     for name, body in extra.items():
-        append(out, name, body, 0o100755 if name in ("slot-client", "io-fault") else 0o100644)
+        append(out, name, body, 0o100755 if name in ("slot-client", "io-fault", "fscrypt-test") else 0o100644)
     append(out, "TRAILER!!!", b"", 0)
     copied = next(b for n, _, b in entries(out) if n == "system/bin/recovery")
     if hashlib.sha256(copied).digest() != original:
@@ -129,7 +129,11 @@ def main():
     ap.add_argument("--media", choices=["fat32", "exfat", "ntfs"], help="test a generated removable volume")
     ap.add_argument("--super-test", action="store_true", help="round-trip both LP metadata slots")
     ap.add_argument("--isolation", action="store_true", help="inject invalid data mount entries")
+    ap.add_argument("--fscrypt", type=Path, help="static ARM64 fscrypt test executable")
     args = ap.parse_args()
+    if args.fscrypt and (args.media or args.policy_only or args.slot_ui or args.images or
+                         args.io_fault or args.missing or args.missing_persist or args.super_test):
+        ap.error("--fscrypt requires a normal guest")
     if args.super_test and (args.media or args.slot_ui or args.images or args.io_fault or
                             args.policy_only or args.missing or args.missing_persist or args.empty_target):
         ap.error("--super-test requires a complete A/B map")
@@ -181,6 +185,15 @@ def main():
             "setup.sh": (HERE / "setup.sh").read_bytes(),
             "check.sh": (HERE / "check.sh").read_bytes(),
         }
+        if args.fscrypt:
+            disk = tmp / "fscrypt.img"
+            with disk.open("xb") as f:
+                f.truncate(32 * 1024 * 1024)
+            subprocess.run(["mke2fs", "-q", "-F", "-t", "ext4", "-O",
+                            "encrypt,^orphan_file,^metadata_csum_seed", disk], check=True)
+            extra["fscrypt.img"] = disk.read_bytes()
+            extra["fscrypt-test"] = args.fscrypt.read_bytes()
+            extra["fscrypt.sh"] = (HERE / "fscrypt.sh").read_bytes()
         if args.isolation:
             extra["isolation.sh"] = (HERE / "isolation.sh").read_bytes()
         if args.media:
