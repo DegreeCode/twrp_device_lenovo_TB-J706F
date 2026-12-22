@@ -26,6 +26,28 @@ inline std::string property(const char* name) {
 constexpr char kTarget[] = "/tmp/j706f-lab/boot.img";
 constexpr off_t kBootBytes = 4 * 1024 * 1024;
 
+inline bool privateMount(const std::string& path) {
+    for (const char* mount : {"/data", "/metadata", "/persist", "/mnt/vendor/persist"}) {
+        if (path == mount || path.find(std::string(mount) + "/") == 0) return true;
+    }
+    return false;
+}
+
+// Block aliases too, before mount helpers, fsck or formatting can run.
+inline bool privateBlock(const std::string& path) {
+    if (path.empty()) return false;
+    struct stat target{};
+    const bool block = stat(path.c_str(), &target) == 0 && S_ISBLK(target.st_mode);
+    for (const char* name : {"userdata", "metadata", "persist"}) {
+        const std::string canonical = std::string("/dev/block/by-name/") + name;
+        if (path == name || path == canonical) return true;
+        struct stat original{};
+        if (block && stat(canonical.c_str(), &original) == 0 &&
+            S_ISBLK(original.st_mode) && original.st_rdev == target.st_rdev) return true;
+    }
+    return false;
+}
+
 inline bool lab() {
     return property("ro.boot.serialno") == "lab" && property("ro.boot.j706f_lab") == "1";
 }

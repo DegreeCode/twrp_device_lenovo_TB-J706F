@@ -88,6 +88,11 @@ def ramdisk(image, extra, peer):
             body = image_actions(body)
         if name == "system/etc/recovery.fstab":
             body = (HERE / "recovery.fstab").read_bytes()
+            if "isolation.sh" in extra:
+                body += (b"\n/data ext4 /dev/block/loop12 flags=backup=0\n"
+                         b"/dev/block/by-name/metadata /metadata ext4 ro wait\n"
+                         b"/dev/block/loop12 /alias_data ext4 ro wait\n"
+                         b"/dev/block/by-name/persist /alias_persist ext4 ro wait\n")
             if "media-kind" in extra:
                 body = body.replace(b"/external_sd ext4 ", b"/external_sd vfat ")
         out.extend(h[:54] + b"%08x" % len(body) + h[62:] + body)
@@ -123,6 +128,7 @@ def main():
     ap.add_argument("--policy-only", action="store_true", help="test default read-only policy")
     ap.add_argument("--media", choices=["fat32", "exfat", "ntfs"], help="test a generated removable volume")
     ap.add_argument("--super-test", action="store_true", help="round-trip both LP metadata slots")
+    ap.add_argument("--isolation", action="store_true", help="inject invalid data mount entries")
     args = ap.parse_args()
     if args.super_test and (args.media or args.slot_ui or args.images or args.io_fault or
                             args.policy_only or args.missing or args.missing_persist or args.empty_target):
@@ -175,6 +181,8 @@ def main():
             "setup.sh": (HERE / "setup.sh").read_bytes(),
             "check.sh": (HERE / "check.sh").read_bytes(),
         }
+        if args.isolation:
+            extra["isolation.sh"] = (HERE / "isolation.sh").read_bytes()
         if args.media:
             extra["media.sh"] = (HERE / "media.sh").read_bytes()
             extra["hotplug.sh"] = (HERE / "hotplug.sh").read_bytes()
