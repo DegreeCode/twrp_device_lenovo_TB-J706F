@@ -122,7 +122,11 @@ def main():
     ap.add_argument("--images", action="store_true", help="exercise RAM image validation")
     ap.add_argument("--policy-only", action="store_true", help="test default read-only policy")
     ap.add_argument("--media", choices=["fat32", "exfat", "ntfs"], help="test a generated removable volume")
+    ap.add_argument("--super-test", action="store_true", help="round-trip both LP metadata slots")
     args = ap.parse_args()
+    if args.super_test and (args.media or args.slot_ui or args.images or args.io_fault or
+                            args.policy_only or args.missing or args.missing_persist or args.empty_target):
+        ap.error("--super-test requires a complete A/B map")
     if args.media and (args.slot_ui or args.images or args.io_fault or args.policy_only or
                        args.missing or args.missing_persist or args.empty_target or args.mock_lun):
         ap.error("--media requires a normal partition map")
@@ -151,7 +155,7 @@ def main():
             create_volume(fs, args.media)
         else:
             with fs.open("xb") as f:
-                f.truncate(56 * 1024 * 1024)
+                f.truncate((160 if args.super_test else 56) * 1024 * 1024)
             subprocess.run(
                 [
                     "mke2fs",
@@ -176,6 +180,13 @@ def main():
             extra["hotplug.sh"] = (HERE / "hotplug.sh").read_bytes()
             extra["parts.sh"] = (HERE.parents[1] / "tools/j706f-parts.sh").read_bytes()
             extra["media-kind"] = args.media.encode()
+        if args.super_test:
+            extra["super-test.sh"] = (HERE / "super-test.sh").read_bytes()
+            labels = [f"{part}_{slot}" for slot in "ab"
+                      for part in ("system", "system_ext", "product", "vendor")]
+            extra["logical.sha256"] = "".join(
+                f"{hashlib.sha256((tmp / name).read_bytes()).hexdigest()}  {name}\n"
+                for name in labels).encode()
         extra["backup.sh"] = (HERE / "backup.sh").read_bytes()
         extra["restore.sh"] = (HERE / "restore.sh").read_bytes()
         extra["zip.sh"] = (HERE / "zip.sh").read_bytes()
