@@ -80,17 +80,33 @@ diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 +				if (part_settings.Part->Backup_Method != BM_DD && check_digest > 0 &&
 +				    !twrpDigestDriver::Check_Digest(Full_Filename))
  					return false;
-@@ -3650,3 +3694,4 @@
+@@ -3306,4 +3350,5 @@
+ 		if (module == nullptr) {
+ 			LOGERR("Error getting bootctrl module.\n");
++			return;
+ 		} else {
+ 			uint32_t slot_number = 0;
+@@ -3313,6 +3358,8 @@
+ 			auto ret = module->setActiveBootSlot(slot_number, [&result]
+ 					(const CommandResult &cb_result) { result = cb_result; });
+-			if (!ret.isOk() || !result.success)
++			if (!ret.isOk() || !result.success) {
+ 				gui_msg(Msg(msg::kError, "unable_set_boot_slot=Error changing bootloader boot slot to {1}")(Slot));
++				return;
++			}
+ 		}
+ 		DataManager::SetValue("tw_active_slot", Slot); // Doing this outside of this if block may result in a seg fault because the DataManager may not be ready yet
+@@ -3650,3 +3697,4 @@
  	superPartition->Backup_Display_Name += ")";
 -	superPartition->Can_Flash_Img = true;
 +	superPartition->Can_Flash_Img = false;
 +	superPartition->Mount_Read_Only = true;
  	superPartition->Current_File_System = "emmc";
-@@ -3656,2 +3701,3 @@
+@@ -3656,2 +3704,3 @@
  	superPartition->Setup_Image();
 +	superPartition->Update_Size(false);
  	Add_Partition(superPartition);
-@@ -3705,24 +3751,4 @@
+@@ -3705,24 +3754,4 @@
  void TWPartitionManager::Unlock_Block_Partitions() {
 -	int fd, OFF = 0;
 -

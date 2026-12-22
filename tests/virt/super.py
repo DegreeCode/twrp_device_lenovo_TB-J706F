@@ -7,7 +7,7 @@ import subprocess
 MIB = 1024 * 1024
 
 
-def super_image(tmp):
+def super_image(tmp, only_slot=None):
     # Layout follows fs_mgr/liblp/include/liblp/metadata_format.h, v10.0.
     # Both slots have separate read-only extents and distinct ext4 labels.
     names = ("system", "system_ext", "product", "vendor")
@@ -24,6 +24,9 @@ def super_image(tmp):
         for name in names:
             label = name + suffix
             index = len(extents)
+            if only_slot and suffix != "_" + only_slot:
+                partitions.append(struct.pack("<36s4I", label.encode(), 1, 0, 0, len(groups) - 1))
+                continue
             start = MIB + index * capacity
             partitions.append(
                 struct.pack("<36s4I", label.encode(), 1, index, 1, len(groups) - 1)

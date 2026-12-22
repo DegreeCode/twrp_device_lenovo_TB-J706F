@@ -22,4 +22,5 @@ The Alpha 5 media build mounted FAT32, exFAT, and NTFS images in RAM. All three 
 ## Tests that need a separate recovery plan
 
 - [ ] Test the recovery menu's reboot-to-fastboot path with a known recovery installation. A temporary RAM boot alone cannot guarantee which image the bootloader will load after a reboot.
-- [ ] Verify a real boot from slot B only after a complete bootable B system is available. The current B logical partitions have no extents. The recovery Boot Control HAL is read-only.
+- [ ] Verify a real boot from slot B only after a complete bootable B system is available. The current B logical partitions have no extents. The hardware Boot Control HAL remains read-only. Beta 1-6 changes only the guest's RAM copy of the boot attributes.
+- [ ] Before allowing hardware slot changes, confirm the ROW bootloader's UFS LUN selection, GPT attribute and retry rules, AVB chain, and recovery procedure on disposable hardware. The guest uses synthetic Android headers and LP extents. It cannot demonstrate a successful boot or recovery from interrupted UFS writes.

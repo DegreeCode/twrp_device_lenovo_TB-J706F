@@ -22,6 +22,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
 from build import entries
 from super import super_image
+from slots import fixtures
 
 
 def append(out, name, body, mode=0o100644):
@@ -83,7 +84,7 @@ def ramdisk(image, extra, peer):
         out.extend(h[:54] + b"%08x" % len(body) + h[62:] + body)
         out.extend(bytes(-len(out) % 4))
     for name, body in extra.items():
-        append(out, name, body)
+        append(out, name, body, 0o100755 if name == "slot-client" else 0o100644)
     append(out, "TRAILER!!!", b"", 0)
     copied = next(b for n, _, b in entries(out) if n == "system/bin/recovery")
     if hashlib.sha256(copied).digest() != original:
@@ -104,7 +105,14 @@ def main():
     ap.add_argument(
         "--missing", action="store_true", help="test refusal with no misc device"
     )
+    ap.add_argument("--client", type=Path, help="static ARM64 slot-client for fastbootd")
+    ap.add_argument("--empty-target", action="store_true", help="omit inactive LP extents")
+    ap.add_argument("--mock-lun", action="store_true", help="exercise the read-only UFS path on loop15")
     args = ap.parse_args()
+    if args.mock_lun and (not args.client or args.empty_target):
+        ap.error("--mock-lun requires --client and populated slots")
+    if args.empty_target and not args.client:
+        ap.error("--empty-target requires --client")
     if not args.image.is_file() or not args.kernel.is_file():
         ap.error("only regular kernel and image files are accepted")
     args.out.mkdir(exist_ok=True, parents=True)
@@ -127,7 +135,7 @@ def main():
             check=True,
         )
         extra = {
-            "super.img": super_image(tmp),
+            "super.img": super_image(tmp, args.slot if args.empty_target else None),
             "storage.img": fs.read_bytes(),
             "setup.sh": (HERE / "setup.sh").read_bytes(),
             "check.sh": (HERE / "check.sh").read_bytes(),
@@ -137,6 +145,13 @@ def main():
         extra["zip.sh"] = (HERE / "zip.sh").read_bytes()
         extra["good.zip"] = extra["fail.zip"] = package()
         extra["bad.zip"] = extra["good.zip"][:-32]
+        if args.client:
+            extra.update(fixtures(args.slot, args.client))
+            extra["slot-test.sh"] = (HERE / "slot-test.sh").read_bytes()
+            if args.mock_lun:
+                extra["mock-lun"] = b"1"
+            if args.empty_target:
+                extra["empty-target"] = b"1"
         if args.missing:
             extra["omit-misc"] = b"1"
         rd = tmp / "initrd.gz"
@@ -208,6 +223,8 @@ def main():
         )
         cmdline = "console=ttyAMA0 loglevel=3 audit=0 panic=1 androidboot.hardware=qcom androidboot.slot_suffix=_a androidboot.selinux=permissive androidboot.mode=recovery androidboot.serialno=lab"
         cmdline = cmdline.replace("slot_suffix=_a", "slot_suffix=_" + args.slot)
+        if args.client:
+            cmdline += " androidboot.j706f_lab=1 androidboot.verifiedbootstate=orange"
         log = args.out / "console.log"
         with log.open("wb") as stream:
             result = subprocess.run(

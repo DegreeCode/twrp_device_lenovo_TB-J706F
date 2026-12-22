@@ -9,7 +9,6 @@
 namespace j706f {
 
 // ROW uses 4 KiB logical sectors and 64 entries on the boot UFS LUN.
-// Only read the primary GPT header and entry array, never the misc BCB.
 constexpr size_t kSector = 4096;
 constexpr size_t kEntries = 64;
 constexpr size_t kEntry = 128;
@@ -33,11 +32,11 @@ inline T load(const uint8_t* p) {
     return value;
 }
 
-inline bool parse(const Table& table, std::string_view suffix, Slots& result) {
+inline bool parse(const Table& table, std::string_view suffix, Slots& result, uint64_t lba = 1) {
     if (suffix != "_a" && suffix != "_b") return false;
     const auto* h = table.data();
     if (std::memcmp(h, "EFI PART", 8) || load<uint32_t>(h + 12) != 92 ||
-        load<uint64_t>(h + 24) != 1 || load<uint64_t>(h + 72) != 2 ||
+        load<uint64_t>(h + 24) != lba || load<uint64_t>(h + 72) != (lba == 1 ? 2 : lba - 2) ||
         load<uint32_t>(h + 80) != kEntries || load<uint32_t>(h + 84) != kEntry)
         return false;
     uint8_t header[92];

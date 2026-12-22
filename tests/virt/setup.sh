@@ -4,6 +4,7 @@ exec >/dev/console 2>&1
 set -eu
 grep -q 'androidboot.serialno=lab' /proc/cmdline
 grep -q ' /tmp tmpfs ' /proc/mounts
+if [ -f /slot-test.sh ]; then cp /gpt-initial /tmp/j706f-gpt; fi
 mkdir -p /dev/block/by-name
 ln -s /dev/block /dev/block/bootdevice
 losetup /dev/block/loop2 /storage.img
@@ -19,6 +20,7 @@ for part in boot_a boot_b recovery_a recovery_b dtbo_a dtbo_b vbmeta_a vbmeta_b 
         size=65536
         case "$part" in boot_*|recovery_*) size=4194304;; esac
         printf 'ANDROID!J706F-guest-%s' "$part" > "$src"
+        if [ -f "/$part.img" ]; then cp "/$part.img" "$src"; fi
         truncate -s "$size" "$src"
     fi
     losetup "$dev" "$src"
@@ -27,4 +29,11 @@ for part in boot_a boot_b recovery_a recovery_b dtbo_a dtbo_b vbmeta_a vbmeta_b 
     sha256sum "$src" >>/tmp/before
     i=$((i+1))
 done
+if [ -f /mock-lun ]; then
+    cp /gpt-initial /tmp/mock-lun
+    losetup /dev/block/loop15 /tmp/mock-lun
+    /slot-client sector-size
+    ln -s /dev/block/loop15 /dev/block/sde
+    test "$(blockdev --getss /dev/block/sde)" = 4096
+fi
 echo 'LAB READY'

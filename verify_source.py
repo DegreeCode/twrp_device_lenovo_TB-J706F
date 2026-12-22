@@ -242,6 +242,13 @@ def check(args, tmp):
         check_boot_control(files, tmp / 'elf')
         tools += ('android.hardware.boot@1.2-service',)
         extra_paths = (BOOT_HAL,)
+    if beta >= 6:
+        hal = files[BOOT_HAL]
+        for token in (b'ro.boot.j706f_lab', b'/tmp/j706f-gpt.new', b'liblp.so',
+                      b'J706F recovery boot control is read-only'):
+            require(token in hal, 'missing slot guard ' + token.decode())
+        for path in ('slot-client', 'slot-test.sh', 'gpt-initial', 'mock-lun'):
+            require(path not in files, 'guest fixture in recovery ' + path)
     if beta >= 5:
         check_health(files)
         tools += (HEALTH_SERVICE, 'hwservicemanager')
@@ -270,7 +277,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5'], default='beta1-5')
+    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5', 'beta1-6'], default='beta1-6')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:

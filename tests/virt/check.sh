@@ -29,7 +29,7 @@ grep -m1 'Starting TWRP' /tmp/recovery.log
 grep -q "Set page: 'main2'" /tmp/recovery.log
 health_pid=
 case "$(getprop ro.twrp.version)" in
-    *-J706F-beta1-5*)
+    *-J706F-beta1-[56]*)
         test "$(getprop hwservicemanager.ready)" = true
         test "$(getprop init.svc.health-hal-2-1)" = running
         health_pid=$(getprop init.svc_debug_pid.health-hal-2-1)
@@ -61,6 +61,7 @@ for name in system system_ext product vendor; do
 done
 echo "PASS active slot $slot and four read-only logical partitions"
 cd /
+if [ -f /slot-test.sh ]; then sh /slot-test.sh; fi
 . /backup.sh
 . /restore.sh
 . /zip.sh
