@@ -29,7 +29,13 @@ cp /tmp/disk-boot_a "$image"
 cp "$image" /tmp/original
 printf 'HEAD' | dd of="$image" conv=notrunc
 printf 'TAIL' | dd of="$image" bs=1 seek=2097152 conv=notrunc
-digest() { (cd "$folder"; sha256sum boot.emmc.win >boot.emmc.win.sha2); }
+digest() {
+    (cd "$folder"
+        sha256sum boot.emmc.win >boot.emmc.win.sha2
+        hash=$(cut -d' ' -f1 boot.emmc.win.sha2)
+        printf 'J706F-raw-v1\ndevice=J706F\npartition=boot_a\nbytes=4194304\nsha256=%s\n' "$hash" >.j706f-boot
+    )
+}
 digest
 # Exhaust a bounded tmpfs during restore, without unlocking the source.
 mkdir /tmp/j706f-lab

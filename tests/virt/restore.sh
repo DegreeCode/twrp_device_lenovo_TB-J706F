@@ -24,6 +24,23 @@ ln -s /tmp/decoy "$target"
 reject_restore 'RAM target denied' linked-target
 unlink "$target"
 mv /tmp/decoy "$target"
+record=$folder/.j706f-boot
+mv "$record" /tmp/identity
+reject_restore 'incompatible boot backup' missing-identity
+sed 's/device=J706F/device=OTHER/' /tmp/identity >"$record"
+reject_restore 'incompatible boot backup' wrong-device
+sed "s/partition=boot$slot/partition=recovery$slot/" /tmp/identity >"$record"
+reject_restore 'incompatible boot backup' wrong-partition
+case "$slot" in _a) inactive=_b;; _b) inactive=_a;; esac
+sed "s/partition=boot$slot/partition=boot$inactive/" /tmp/identity >"$record"
+reject_restore 'incompatible boot backup' wrong-slot
+cp /tmp/identity "$record"
+cp "$win.sha2" /tmp/sidecar
+printf 'REPLACED' | dd of="$win" bs=1 seek=65536 conv=notrunc
+(cd "$folder"; sha256sum boot.emmc.win >boot.emmc.win.sha2)
+reject_restore 'incompatible boot backup' replaced-image
+cp "$valid" "$win"
+mv /tmp/sidecar "$win.sha2"
 touch "$folder/.j706f-incomplete"
 reject_restore "refusing interrupted backup set" interrupted-set
 rm "$folder/.j706f-incomplete"
