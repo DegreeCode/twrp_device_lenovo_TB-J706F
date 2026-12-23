@@ -1,6 +1,6 @@
-# TWRP 12.1 for Lenovo TB-J706F (`J706F-v1.0`)
+# Unofficial TWRP 12.1 for Lenovo TB-J706F (`J706F-v1.0`)
 
-Device tree and safety-hardened recovery stack for the **Lenovo Tab P11 Pro (`TB-J706F`, Qualcomm SM7150 / Snapdragon 730G)**, built on TWRP 12.1 and verified on **S630601 ROW (Android 11)** with multi-ROM profile support.
+Unofficial device tree and safety-hardened recovery stack for the **Lenovo Tab P11 Pro (`TB-J706F`, Qualcomm SM7150 / Snapdragon 730G)**, built on TWRP 12.1 and verified on **S630601 ROW (Android 11)** with multi-ROM profile support.
 
 ## Architecture & Security Model
 
@@ -96,3 +96,10 @@ The output image is `out/target/product/J706F/recovery.img`.
    ```
 3. **Never Flash or Erase Permanent Protected Partitions**: Never use `fastboot erase`/`flash` on `persist`, `ssd`, `keystore`, `modemst1`, `modemst2`, `fsg`, `fsc`, `devinfo`, `lenovocust`, or `lenovoraw`. Doing so permanently destroys Widevine L1 DRM keys, calibration, or baseband identity.
 4. **Hard Brick Fallback**: If bootloader (`abl`) or XBL (`sdb`/`sdc`) is ever damaged outside TWRP, recover via Qualcomm EDL (9008) with the official S630601 ROW QFIL package while preserving factory partitions.
+
+## License & Disclaimer
+
+- **Device Tree (`LICENSE`)**: Original device tree files, helper utilities (`bootctrl/`, `tools/`, `tests/`, `build.py`, `verify_source.py`, and scripts) are licensed under the **Apache License 2.0** (see [LICENSE](LICENSE)).
+- **TWRP Recovery Patch (`patches/super-size.patch`)**: Modifies upstream TWRP (`bootable/recovery`) and is distributed under the upstream **GNU General Public License v3.0 (GPL-3.0)** alongside the [TWRP 12.1 manifest](https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp).
+- **Stock Firmware Components**: This repository contains **no** proprietary Lenovo/Qualcomm binaries. At build time, `build.py --prepare` extracts the stock Linux kernel (GPL-2.0; official `TB-J706F` kernel source packages are published on Lenovo Support), DTB/DTBO, and Goodix touch configuration from the user's own S630601 ROW firmware.
+- **Disclaimer**: This is an **unofficial** community port and is not affiliated with or endorsed by Lenovo or TeamWin. It is provided **"AS IS"** without warranty of any kind—use at your own risk and always back up your stock partitions first.
