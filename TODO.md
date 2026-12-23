@@ -1,26 +1,26 @@
-# TB-J706F recovery follow-up
+# TB-J706F Recovery Follow-up (`v1.0`)
 
-## Physical media
+## Completed Real-Device Hardware & Policy Verifications
 
-The Alpha 5 media build mounted FAT32, exFAT, and NTFS images in RAM. All three MTP downloads matched their source files before and after a software USB reconnect. The following checks still need hardware.
+- [x] Physical USB disconnect/reconnect while TWRP is idle: ADB and MTP (`18d1:4ee2`) recover automatically without rebooting.
+- [x] Physical power key screen blanking/wake (`brightness 0 <-> 200`) and 4-corner Goodix GT7386 touch alignment.
+- [x] Hardware Keymaster 4.0 / Gatekeeper 1.0 / QSEECom (`unshare -m`) startup and read-only FBE decryption (DE + PIN `1234` CE + `/sdcard` RO bind + MTP + key eviction + clean Android 11 reboot).
+- [x] Controlled active-slot `Flash_Image` (`dtbo_a`, `boot_a`), no-external-storage Raw Restore (`/tmp/...`, tampered/missing sidecar rejection + stock round-trip SHA-256 match), controlled local `update-binary` ZIP and `adb sideload`, A/B `payload.bin` rejection, and `ALL_33_RO=1` preservation (`ssd`/`persist` writes return `EPERM`).
+- [x] Live SM7150 UFS LUN (`sda`–`sdf`) GPT geometry (`alt_lba - 4`), Type GUID swap model, 40-byte `UFS_IOCTL_QUERY` (`bBootLunEn=1`), `j706f-bootctl --status` / `--set-active B` fail-closed refusal (`target slot not populated`), and `j706f-profile` multi-ROM ROW verification.
+- [x] Safe Wipe/Format 2-tier policy (`j706f-wipe --check-policy`, `/tmp` media-preserving dry-run, locked `Factory_Reset` fail-closed refusal).
 
-- [ ] Insert a microSD card before boot and again after TWRP starts. Verify that the SDHCI event selects the card, that removing it clears the mount and MTP entry, and that reinserting it works without a restart.
-- [ ] Connect a USB-C drive through OTG. Check host negotiation, detection, safe removal, and return to USB device mode with ADB and MTP. Use a powered hub if the drive needs more power than the tablet supplies.
-- [ ] Check FAT32, exFAT, and NTFS on real cards and USB drives with known test files. Record the detected filesystem, read-only mount options, and file hashes. RAM-backed fixtures cannot verify the physical connectors, card reader, or hotplug events.
-- [ ] Download a known file from physical removable storage over MTP and compare its SHA-256 after reconnecting. Test uploads only with disposable writable media and a build that explicitly allows writes.
+## Remaining Follow-ups (Hardware Accessories or Destructive E2E)
 
-## Write protection
+### Physical Removable Media & Pen (Accessories Not Currently Available)
 
-- [ ] Verify write protection with disposable media. Media2 preserves the read-only flag in the ARM64 guest and a write attempt fails. Repeat the check with physical media before relying on hardware write protection.
+- [ ] Insert a physical microSD card before boot and hotplug after TWRP starts; confirm mount, MTP refresh, removal, and reinsertion without restart.
+- [ ] Connect a physical USB-C OTG drive (with powered hub if required); verify host negotiation, detection, safe removal, and return to ADB/MTP device mode.
+- [ ] Verify FAT32, exFAT, and NTFS on real cards/USB drives (mount options, MTP transfer SHA-256, and writable backup policy once opened for removable media).
+- [ ] Verify hardware write protection on disposable physical removable media.
+- [ ] Check stylus pen input, pressure, and edge alignment with a compatible Lenovo pen.
 
-## Hands-on checks
+### Destructive / Flashed-Recovery E2E Checks
 
-- [ ] Disconnect and reconnect the physical USB cable while TWRP is idle. Confirm that both ADB and MTP return without rebooting.
-- [ ] Confirm visible screen blanking and wake with the physical power key, then check touch alignment at all four corners. The backlight recovered from zero after a simulated power key event.
-- [ ] Check stylus input, pressure, and edge alignment with a compatible pen. The driver registers a pen device, but no pen was available for testing.
-
-## Tests that need a separate recovery plan
-
-- [ ] Test the recovery menu's reboot-to-fastboot path with a known recovery installation. A temporary RAM boot alone cannot guarantee which image the bootloader will load after a reboot.
-- [ ] Verify a real boot from slot B only after a complete bootable B system is available. The current B logical partitions have no extents. The hardware Boot Control HAL remains read-only. Beta 1-6 changes only the guest's RAM copy of the boot attributes.
-- [ ] Before allowing hardware slot changes, confirm the ROW bootloader's UFS LUN selection, GPT attribute and retry rules, AVB chain, and recovery procedure on disposable hardware. The guest uses synthetic Android headers and LP extents. It cannot demonstrate a successful boot or recovery from interrupted UFS writes.
+- [ ] Test `reboot-to-fastboot` (`fastbootd`) and `super` logical partition flashing/resizing after flashing TWRP to the recovery partition (temporary `fastboot boot` RAM boots cannot survive a bootloader reboot cycle).
+- [ ] Populate a complete bootable slot B (`system_b`, `system_ext_b`, `product_b`, `vendor_b`, `boot_b`, `recovery_b`, `dtbo_b`, `vbmeta_b`, `vbmeta_system_b`) and verify live slot A <-> B switching and boot.
+- [ ] Perform a full destructive E2E Format Data + Android 11 re-encryption initial boot + backup/restore cycle on disposable user data (confirming Wi-Fi, sensors, audio, and Widevine L1 remain intact).

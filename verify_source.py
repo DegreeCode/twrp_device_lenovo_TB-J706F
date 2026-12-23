@@ -226,6 +226,9 @@ def check(args, tmp):
     beta4 = int(args.version.rsplit("-", 1)[1]) if args.version.startswith("beta4-") else 0
     beta5 = int(args.version.rsplit("-", 1)[1]) if args.version.startswith("beta5-") else 0
     beta6 = int(args.version.rsplit("-", 1)[1]) if args.version.startswith("beta6-") else 0
+    v1_0 = args.version == "v1.0"
+    if v1_0:
+        beta6 = 3
     if beta6 >= 1:
         beta5 = 2
     if beta5 >= 1:
@@ -434,7 +437,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5', 'beta1-6', 'beta1-7', 'beta1-8', 'beta1-9', 'beta1-10', 'beta1-11', 'beta2-1', 'beta2-2', 'beta2-3', 'beta2-4', 'beta2-5', 'beta2-6', 'beta2-7', 'beta2-8', 'beta2-9', 'beta2-10', 'beta3-1', 'beta3-2', 'beta3-3', 'beta3-4', 'beta3-5', 'beta3-6', 'beta3-7', 'beta3-8', 'beta3-9', 'beta3-10', 'beta3-11', 'beta3-13', 'beta3-14', 'beta4-1', 'beta4-2', 'beta4-3', 'beta4-4', 'beta5-1', 'beta5-2', 'beta6-1', 'beta6-2', 'beta6-3'], default='beta6-3')
+    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5', 'beta1-6', 'beta1-7', 'beta1-8', 'beta1-9', 'beta1-10', 'beta1-11', 'beta2-1', 'beta2-2', 'beta2-3', 'beta2-4', 'beta2-5', 'beta2-6', 'beta2-7', 'beta2-8', 'beta2-9', 'beta2-10', 'beta3-1', 'beta3-2', 'beta3-3', 'beta3-4', 'beta3-5', 'beta3-6', 'beta3-7', 'beta3-8', 'beta3-9', 'beta3-10', 'beta3-11', 'beta3-13', 'beta3-14', 'beta4-1', 'beta4-2', 'beta4-3', 'beta4-4', 'beta5-1', 'beta5-2', 'beta6-1', 'beta6-2', 'beta6-3', 'v1.0'], default='v1.0')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:

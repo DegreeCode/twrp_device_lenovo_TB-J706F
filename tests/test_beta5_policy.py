@@ -1206,11 +1206,11 @@ class Beta52PolicyTest(unittest.TestCase):
         board = (ROOT / "BoardConfig.mk").read_text()
         self.assertRegex(
             board,
-            r"TW_DEVICE_VERSION := J706F-(?:beta5-2|beta6-[0-9]+)\n",
+            r"TW_DEVICE_VERSION := J706F-(?:beta5-2|beta6-[0-9]+|v[0-9]+\.[0-9]+)\n",
         )
         self.assertNotIn("TW_DEVICE_VERSION := J706F-beta5-1", board)
         verifier = (ROOT / "verify_source.py").read_text()
-        self.assertRegex(verifier, r"default='(?:beta5-2|beta6-[0-9]+)'")
+        self.assertRegex(verifier, r"default='(?:beta5-2|beta6-[0-9]+|v[0-9]+\.[0-9]+)'")
         choice_line = next(
             line for line in verifier.splitlines()
             if "parser.add_argument('--version'" in line

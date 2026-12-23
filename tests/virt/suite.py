@@ -80,7 +80,9 @@ def cases(helper, fscrypt):
             f"Slot UI before={slot} target={other} result={other}:0:successful",
             "PASS slot UI reported success",
         )
-    yield "policy", ["--policy-only"], COMMON + ("PASS default policy refused restore",)
+    yield "policy", ["--policy-only"], COMMON + (
+        "PASS 2-tier policy enforced controlled writes and protected partitions",
+    )
     yield "images", ["--images"], ("PASS rejected image changed", "PASS valid image staged in RAM only")
     yield "io", ["--io-fault", helper], COMMON + (
         "PASS interrupted backup",
