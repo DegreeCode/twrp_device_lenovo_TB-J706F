@@ -92,7 +92,9 @@ def ramdisk(image, extra, peer):
                 body += (b"\n/data ext4 /dev/block/loop12 flags=backup=0\n"
                          b"/dev/block/by-name/metadata /metadata ext4 ro wait\n"
                          b"/dev/block/loop12 /alias_data ext4 ro wait\n"
-                         b"/dev/block/by-name/persist /alias_persist ext4 ro wait\n")
+                         b"/dev/block/by-name/persist /alias_persist ext4 ro wait\n"
+                         b"/dev/block/loop17 /alias_ssd ext4 ro wait\n"
+                         b"/dev/block/by-name/keystore /alias_keystore ext4 ro wait\n")
             if "media-kind" in extra:
                 body = body.replace(b"/external_sd ext4 ", b"/external_sd vfat ")
         out.extend(h[:54] + b"%08x" % len(body) + h[62:] + body)
@@ -119,6 +121,8 @@ def main():
     missing = ap.add_mutually_exclusive_group()
     missing.add_argument("--missing", action="store_true", help="omit misc")
     missing.add_argument("--missing-persist", action="store_true", help="omit persist")
+    missing.add_argument("--missing-ssd", action="store_true", help="omit ssd")
+    missing.add_argument("--duplicate-ssd", action="store_true", help="alias ssd to persist")
     ap.add_argument("--client", type=Path, help="static ARM64 slot-client for fastbootd")
     ap.add_argument("--empty-target", action="store_true", help="omit inactive LP extents")
     ap.add_argument("--mock-lun", action="store_true", help="exercise the read-only UFS path on loop15")
@@ -133,27 +137,28 @@ def main():
     ap.add_argument("--gatekeeper", type=Path, help="Colab-built guest Gatekeeper test")
     ap.add_argument("--gatekeeper-lib", type=Path, help="matching ARM64 libgatekeeper.so")
     args = ap.parse_args()
+    invalid_map = args.missing or args.missing_persist or args.missing_ssd or args.duplicate_ssd
     if bool(args.gatekeeper) != bool(args.gatekeeper_lib) or (args.gatekeeper and not args.isolation):
         ap.error("use both Gatekeeper inputs with --isolation")
     if args.fscrypt and (args.media or args.policy_only or args.slot_ui or args.images or
-                         args.io_fault or args.missing or args.missing_persist or args.super_test):
+                         args.io_fault or invalid_map or args.super_test):
         ap.error("--fscrypt requires a normal guest")
     if args.super_test and (args.media or args.slot_ui or args.images or args.io_fault or
-                            args.policy_only or args.missing or args.missing_persist or args.empty_target):
+                            args.policy_only or invalid_map or args.empty_target):
         ap.error("--super-test requires a complete A/B map")
     if args.media and (args.slot_ui or args.images or args.io_fault or args.policy_only or
-                       args.missing or args.missing_persist or args.empty_target or args.mock_lun):
+                       invalid_map or args.empty_target or args.mock_lun):
         ap.error("--media requires a normal partition map")
     if args.policy_only and (args.slot_ui or args.images or args.io_fault or
-                             args.missing or args.missing_persist or args.empty_target):
+                             invalid_map or args.empty_target):
         ap.error("--policy-only requires a normal partition map")
     if args.images and (not args.client or args.slot != "a" or args.slot_ui or args.io_fault
-                        or args.missing or args.missing_persist or args.mock_lun or args.empty_target):
+                        or invalid_map or args.mock_lun or args.empty_target):
         ap.error("--images needs --client and a normal A fixture")
     if args.io_fault and (args.slot != "a" or args.slot_ui or args.mock_lun or
-                          args.empty_target or args.missing or args.missing_persist):
+                          args.empty_target or invalid_map):
         ap.error("--io-fault requires a complete slot A fixture")
-    if args.slot_ui and (not args.client or args.missing or args.missing_persist):
+    if args.slot_ui and (not args.client or invalid_map):
         ap.error("--slot-ui needs --client and a complete partition map")
     if args.mock_lun and (not args.client or args.empty_target):
         ap.error("--mock-lun requires --client and populated slots")
@@ -241,6 +246,10 @@ def main():
             extra["io-test.sh"] = (HERE / "io-test.sh").read_bytes()
         if args.missing:
             extra["omit-misc"] = b"1"
+        if args.duplicate_ssd:
+            extra["duplicate-ssd"] = b"1"
+        if args.missing_ssd:
+            extra["omit-ssd"] = b"1"
         if args.missing_persist:
             extra["omit-persist"] = b"1"
         rd = tmp / "initrd.gz"

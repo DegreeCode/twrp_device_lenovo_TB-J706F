@@ -9,9 +9,12 @@ mkdir -p /dev/block/by-name
 ln -s /dev/block /dev/block/bootdevice
 losetup /dev/block/loop2 /storage.img
 i=0
-for part in boot_a boot_b recovery_a recovery_b dtbo_a dtbo_b vbmeta_a vbmeta_b vbmeta_system_a vbmeta_system_b metadata userdata misc super persist; do
+for part in boot_a boot_b recovery_a recovery_b dtbo_a dtbo_b vbmeta_a vbmeta_b vbmeta_system_a vbmeta_system_b metadata userdata misc super persist \
+    ssd keystore frp fpinfo lenovocust lenovoraw cdt ddr devinfo dip spunvm limits uefivarstore secdata modemst1 modemst2 fsg fsc; do
     # Reserve loop15 for the mock boot LUN.
     if [ "$i" = 15 ]; then i=16; fi
+    # The encryption test owns loop18.
+    if [ "$i" = 18 ]; then i=19; fi
     if [ -f "/omit-$part" ]; then i=$((i+1)); continue; fi
     if [ "$i" = 2 ]; then i=3; fi
     dev=/dev/block/loop$i
@@ -32,6 +35,10 @@ for part in boot_a boot_b recovery_a recovery_b dtbo_a dtbo_b vbmeta_a vbmeta_b 
     sha256sum "$src" >>/tmp/before
     i=$((i+1))
 done
+if [ -f /duplicate-ssd ]; then
+    ln -sf /dev/block/by-name/persist /dev/block/by-name/ssd
+    test "$(readlink -f /dev/block/by-name/ssd)" = /dev/block/loop16
+fi
 if [ -f /io-test.sh ]; then
     mapped=$(/io-fault create)
     for i in $(seq 1 10); do

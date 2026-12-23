@@ -27,7 +27,8 @@ constexpr char kTarget[] = "/tmp/j706f-lab/boot.img";
 constexpr off_t kBootBytes = 4 * 1024 * 1024;
 
 inline bool privateMount(const std::string& path) {
-    for (const char* mount : {"/data", "/metadata", "/persist", "/mnt/vendor/persist"}) {
+    for (const char* mount : {"/data", "/metadata", "/persist", "/mnt/vendor/persist",
+                              "/lenovocust", "/misc"}) {
         if (path == mount || path.find(std::string(mount) + "/") == 0) return true;
     }
     return false;
@@ -38,7 +39,12 @@ inline bool privateBlock(const std::string& path) {
     if (path.empty()) return false;
     struct stat target{};
     const bool block = stat(path.c_str(), &target) == 0 && S_ISBLK(target.st_mode);
-    for (const char* name : {"userdata", "metadata", "persist"}) {
+    // A partition name alone does not prove it contains a DRM key. Deny
+    // opaque factory state as well as the documented private volumes.
+    for (const char* name : {"userdata", "metadata", "persist", "misc", "ssd",
+                             "keystore", "frp", "fpinfo", "lenovocust", "lenovoraw",
+                             "cdt", "ddr", "devinfo", "dip", "spunvm", "limits",
+                             "uefivarstore", "secdata", "modemst1", "modemst2", "fsg", "fsc"}) {
         const std::string canonical = std::string("/dev/block/by-name/") + name;
         if (path == name || path == canonical) return true;
         struct stat original{};

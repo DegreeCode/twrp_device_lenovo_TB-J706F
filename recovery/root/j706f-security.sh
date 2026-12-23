@@ -20,7 +20,8 @@ test "$(getprop ro.product.vendor.device)" = J706F || fail 'device mismatch'
 test "$(getprop ro.boot.slot_suffix)" = _a || fail 'unsupported slot'
 test "$(getprop hwservicemanager.ready)" = true || fail 'hwservicemanager unavailable'
 timeout 15 j706f-fbe --status >/dev/null || fail 'isolation check failed'
-for p in boot_a boot_b recovery_a recovery_b dtbo_a dtbo_b vbmeta_a vbmeta_b vbmeta_system_a vbmeta_system_b super metadata userdata misc persist; do
+for p in boot_a boot_b recovery_a recovery_b dtbo_a dtbo_b vbmeta_a vbmeta_b vbmeta_system_a vbmeta_system_b super metadata userdata misc persist \
+    ssd keystore frp fpinfo lenovocust lenovoraw cdt ddr devinfo dip spunvm limits uefivarstore secdata modemst1 modemst2 fsg fsc; do
     test "$(blockdev --getro /dev/block/by-name/$p)" = 1 || fail "unprotected $p"
 done
 dev=$(readlink -f /dev/block/mapper/vendor_a)

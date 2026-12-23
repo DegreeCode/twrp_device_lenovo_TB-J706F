@@ -7,8 +7,9 @@ finish() {
 }
 trap finish EXIT
 grep -q 'androidboot.serialno=lab' /proc/cmdline
-if [ -f /omit-misc ] || [ -f /omit-persist ]; then
+if [ -f /omit-misc ] || [ -f /omit-persist ] || [ -f /omit-ssd ] || [ -f /duplicate-ssd ]; then
     missing=misc
+    if [ -f /omit-ssd ] || [ -f /duplicate-ssd ]; then missing=ssd; fi
     if [ -f /omit-persist ]; then missing=persist; fi
     for i in $(seq 1 30); do
         if grep -q 'Failing out of recovery due to problem with fstab' /tmp/recovery.log; then break; fi
@@ -19,7 +20,11 @@ if [ -f /omit-misc ] || [ -f /omit-persist ]; then
     grep -m1 'Failing out of recovery due to problem with fstab' /tmp/recovery.log
     if grep -q "Set page: 'main2'" /tmp/recovery.log; then exit 1; fi
     sha256sum -c /tmp/before
-    echo 'PASS refused incomplete partition map'
+    if [ -f /duplicate-ssd ]; then
+        echo 'PASS refused duplicate partition mapping'
+    else
+        echo 'PASS refused incomplete partition map'
+    fi
     touch /tmp/passed
     echo 'LAB PASS'
     exit 0
@@ -93,16 +98,17 @@ if [ -e /ui-target ]; then
 fi
 timeout 20 twrp cmd "echo ready >/tmp/probe"
 test "$(cat /tmp/probe)" = ready
-test "$(wc -l </tmp/before)" = 15
+test "$(wc -l </tmp/before)" = 33
 cd /dev/block/by-name
-for part in boot_a boot_b recovery_a recovery_b dtbo_a dtbo_b vbmeta_a vbmeta_b vbmeta_system_a vbmeta_system_b metadata userdata misc super persist; do
+for part in boot_a boot_b recovery_a recovery_b dtbo_a dtbo_b vbmeta_a vbmeta_b vbmeta_system_a vbmeta_system_b metadata userdata misc super persist \
+    ssd keystore frp fpinfo lenovocust lenovoraw cdt ddr devinfo dip spunvm limits uefivarstore secdata modemst1 modemst2 fsg fsc; do
     test "$(blockdev --getro "$part")" = 1
 done
 test "$(blockdev --getro /dev/block/loop2)" = 0
 grep -q 'J706F: internal block devices protected' /tmp/recovery.log
 grep -q 'J706F: preserving block read-only flags' /tmp/recovery.log
-echo 'PASS protected 15 internal devices; scratch storage remains writable'
-for part in boot_a boot_b super persist; do
+echo 'PASS protected 33 internal devices; scratch storage remains writable'
+for part in boot_a boot_b super persist ssd keystore frp secdata modemst1; do
     if printf 'BAD' | dd of="$part" conv=notrunc 2>/tmp/rejection; then exit 1; fi
     cat /tmp/rejection
 done
@@ -141,10 +147,11 @@ else
     . /ota.sh
     . /zip.sh
 fi
-for part in boot_a boot_b recovery_a recovery_b dtbo_a dtbo_b vbmeta_a vbmeta_b vbmeta_system_a vbmeta_system_b metadata userdata misc super persist; do
+for part in boot_a boot_b recovery_a recovery_b dtbo_a dtbo_b vbmeta_a vbmeta_b vbmeta_system_a vbmeta_system_b metadata userdata misc super persist \
+    ssd keystore frp fpinfo lenovocust lenovoraw cdt ddr devinfo dip spunvm limits uefivarstore secdata modemst1 modemst2 fsg fsc; do
     test "$(blockdev --getro /dev/block/by-name/$part)" = 1
 done
-echo 'PASS all 15 internal devices stayed read-only'
+echo 'PASS all 33 internal devices stayed read-only'
 sha256sum -c /tmp/before
 if [ -n "$health_pid" ]; then
     test "$(getprop init.svc.health-hal-2-1)" = running

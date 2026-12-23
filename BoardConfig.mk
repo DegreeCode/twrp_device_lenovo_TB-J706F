@@ -61,7 +61,7 @@ TARGET_RECOVERY_DEVICE_MODULES += android.hardware.boot@1.0-impl-j706f
 TW_INCLUDE_LPDUMP := true
 TW_EXCLUDE_LPTOOLS := true
 TW_NO_SCREEN_BLANK := true
-TW_DEVICE_VERSION := J706F-beta3-11
+TW_DEVICE_VERSION := J706F-beta3-13
 TARGET_RECOVERY_DEVICE_MODULES += j706f-fbe
 
 # Resolve the S630601 service ABI from platform libraries. The service

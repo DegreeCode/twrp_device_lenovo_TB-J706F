@@ -17,8 +17,8 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 COMMON = (
-    "PASS protected 15 internal devices",
-    "PASS all 15 internal devices stayed read-only",
+    "PASS protected 33 internal devices",
+    "PASS all 33 internal devices stayed read-only",
     "PASS persist rejected writes",
     "PASS Health HAL started automatically and stayed running",
 )
@@ -87,7 +87,11 @@ def cases(helper, fscrypt):
         "PASS interrupted restore",
         "PASS backup and restore retry",
     )
-    for name, flag in (("misc", "--missing"), ("persist", "--missing-persist")):
+    yield "duplicate-ssd", ["--duplicate-ssd"], (
+        "J706F: cannot protect ssd", "PASS refused duplicate partition mapping",
+    )
+    for name, flag in (("misc", "--missing"), ("persist", "--missing-persist"),
+                       ("ssd", "--missing-ssd")):
         yield "missing-" + name, [flag], (
             "J706F: cannot protect " + name,
             "PASS refused incomplete partition map",
