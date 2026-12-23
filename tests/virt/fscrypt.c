@@ -10,6 +10,7 @@
 #include <sys/random.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <sys/wait.h>
 
 #define REQUIRE(expr) do { if (!(expr)) { \
     fprintf(stderr, "fscrypt check failed on line %d: %s\n", __LINE__, strerror(errno)); \
@@ -46,6 +47,18 @@ static void locked(void) {
     REQUIRE(fd == -1 && (errno == ENOENT || errno == ENOKEY));
 }
 
+static void stage(int expected) {
+    pid_t child = fork();
+    REQUIRE(child >= 0);
+    if (!child) {
+        execl("/system/bin/j706f-stage", "j706f-stage", "--lab", (char*)NULL);
+        _exit(127);
+    }
+    int status;
+    REQUIRE(waitpid(child, &status, 0) == child && WIFEXITED(status));
+    REQUIRE(WEXITSTATUS(status) == expected);
+}
+
 int main(void) {
     char backing[64];
     struct stat disk, mountpoint;
@@ -77,6 +90,8 @@ int main(void) {
     REQUIRE(fsync(fd) == 0 && close(fd) == 0 && syncfs(volume) == 0);
     remove_key(id);
     locked();
+    stage(1);
+    REQUIRE(access("/tmp/j706f-export.bin", F_OK) != 0);
     puts("PASS fscrypt v2 locked without the ephemeral key");
     unsigned char unrelated[64];
     REQUIRE(getrandom(unrelated, sizeof(unrelated), 0) == sizeof(unrelated));
@@ -87,6 +102,8 @@ int main(void) {
     errno = 0;
     int denied = openat(volume, "private/unexpected", O_WRONLY | O_CREAT | O_EXCL, 0600);
     REQUIRE(denied == -1 && errno == ENOKEY);
+    stage(1);
+    REQUIRE(access("/tmp/j706f-export.bin", F_OK) != 0);
     remove_key(wrong);
     locked();
     puts("PASS unrelated key denied access and new file creation");
@@ -100,6 +117,13 @@ int main(void) {
     REQUIRE(fd >= 0 && read(fd, data, sizeof(data)) == sizeof(data));
     REQUIRE(!memcmp(data, text, sizeof(text)));
     close(fd);
+    stage(0);
+    stage(1); // Do not overwrite a published copy.
+    fd = open("/tmp/j706f-export.bin", O_RDONLY | O_NOFOLLOW);
+    REQUIRE(fd >= 0 && read(fd, data, sizeof(data)) == sizeof(data));
+    REQUIRE(!memcmp(data, text, sizeof(text)));
+    close(fd);
+    puts("PASS encrypted probe staged only with active key");
     remove_key(restored);
     locked();
     close(volume);

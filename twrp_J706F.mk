@@ -39,3 +39,4 @@ PRODUCT_COPY_FILES += \
     device/lenovo/J706F/recovery/root/j706f-row.sha256:recovery/root/system/etc/j706f-row.sha256
 PRODUCT_COPY_FILES += \
     device/lenovo/J706F/recovery/root/j706f-security.sh:recovery/root/system/etc/j706f-security.sh
+PRODUCT_PACKAGES += j706f-stage

@@ -17,3 +17,10 @@ if [ -e /sys/class/block/loop18/loop/backing_file ]; then losetup -d "$disk"; fi
 test ! -e /sys/class/block/loop18/loop/backing_file
 if grep -aq 'j706f-guest-encrypted-data-on-temporary-ext4' /fscrypt.img; then exit 1; else test "$?" = 1; fi
 echo 'PASS no plaintext marker in disposable ext4 image'
+
+test ! -e /tmp/j706f-export.partial
+mkdir /tmp/verify-backup
+(cd /tmp; tar -cf backup.tar j706f-export.bin)
+(cd /tmp/verify-backup; tar -xf /tmp/backup.tar)
+cmp /tmp/j706f-export.bin /tmp/verify-backup/j706f-export.bin
+echo 'PASS encrypted-source file archive and recovery in RAM'
