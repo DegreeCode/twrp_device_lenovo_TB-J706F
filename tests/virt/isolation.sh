@@ -35,3 +35,9 @@ done
 test -s /system/etc/j706f-row.sha256
 if sha256sum -c /system/etc/j706f-row.sha256 >/tmp/vendor-check 2>&1; then exit 1; fi
 echo 'PASS platform ABI present and empty guest vendor rejected'
+if sh /system/etc/j706f-security.sh start >/tmp/hal-denied 2>&1; then exit 1; fi
+grep -q 'no vendor execution in the lab' /tmp/hal-denied
+for name in j706f-qsee j706f-keymaster j706f-gatekeeper; do
+    test "$(getprop init.svc.$name)" != running
+done
+echo 'PASS vendor startup blocked in the diskless guest'

@@ -34,3 +34,29 @@ on property:sys.usb.config=mtp,adb && property:sys.usb.ffs.ready=1 && property:s
     symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f2
     write /config/usb_gadget/g1/UDC ${sys.usb.controller}
     setprop sys.usb.state ${sys.usb.config}
+
+# These services are started only by an explicit, checked recovery session.
+# Keep the vendor library search path out of recovery and adbd.
+service j706f-qsee /vendor/bin/hw/vendor.qti.hardware.qseecom@1.0-service
+    disabled
+    oneshot
+    user system
+    group system drmrpc
+    setenv LD_LIBRARY_PATH /system/lib64:/vendor/lib64:/vendor/lib64/hw
+    seclabel u:r:recovery:s0
+
+service j706f-keymaster /vendor/bin/hw/android.hardware.keymaster@4.0-service-qti
+    disabled
+    oneshot
+    user system
+    group system drmrpc
+    setenv LD_LIBRARY_PATH /system/lib64:/vendor/lib64:/vendor/lib64/hw
+    seclabel u:r:recovery:s0
+
+service j706f-gatekeeper /vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti
+    disabled
+    oneshot
+    user system
+    group system drmrpc
+    setenv LD_LIBRARY_PATH /system/lib64:/vendor/lib64:/vendor/lib64/hw
+    seclabel u:r:recovery:s0
