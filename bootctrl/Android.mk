@@ -20,5 +20,17 @@ LOCAL_MODULE_PATH := $(TARGET_RECOVERY_ROOT_OUT)/system/bin
 LOCAL_SRC_FILES := FbeStatus.cpp
 LOCAL_CPPFLAGS := -Wall -Wextra -Werror -std=c++17
 LOCAL_C_INCLUDES := frameworks/native/libs/binder/ndk/include_platform
-LOCAL_SHARED_LIBRARIES := libfscrypttwrp libbinder_ndk libhidlbase libutils libcutils
+LOCAL_SHARED_LIBRARIES := android.hardware.gatekeeper@1.0 android.hardware.keymaster@4.0 libfscrypttwrp libbinder_ndk libhidlbase libutils libcutils
+include $(BUILD_EXECUTABLE)
+
+# Test-only binary. Build on demand and inject into the diskless guest.
+# Never link the software implementation into recovery or register it as a HAL.
+include $(CLEAR_VARS)
+LOCAL_MODULE := j706f-lab-gatekeeper
+LOCAL_MODULE_TAGS := tests
+LOCAL_MULTILIB := 64
+LOCAL_SRC_FILES := LabGatekeeper.cpp
+LOCAL_C_INCLUDES := hardware/interfaces/gatekeeper/1.0/software external/scrypt/lib/crypto
+LOCAL_SHARED_LIBRARIES := libgatekeeper libcrypto libbase liblog libcutils
+LOCAL_STATIC_LIBRARIES := libscrypt_static
 include $(BUILD_EXECUTABLE)

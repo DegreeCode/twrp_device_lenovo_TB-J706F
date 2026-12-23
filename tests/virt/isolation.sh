@@ -41,3 +41,7 @@ for name in j706f-qsee j706f-keymaster j706f-gatekeeper; do
     test "$(getprop init.svc.$name)" != running
 done
 echo 'PASS vendor startup blocked in the diskless guest'
+if timeout 20 j706f-fbe --check-hardware >/tmp/unavailable; then exit 1; fi
+grep -Fxq 'hardware_auth_services=unavailable' /tmp/unavailable
+grep -Fxq 'userdata_access=disabled' /tmp/unavailable
+if test -f /lab-gatekeeper; then timeout 45 /lab-gatekeeper; fi

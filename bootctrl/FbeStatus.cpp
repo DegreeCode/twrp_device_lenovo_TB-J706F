@@ -1,5 +1,7 @@
 // Inspect recovery prerequisites without mounting data or requesting a key.
 #include <algorithm>
+#include <android/hardware/gatekeeper/1.0/IGatekeeper.h>
+#include <android/hardware/keymaster/4.0/IKeymasterDevice.h>
 #include <android/binder_manager.h>
 #include <android/hidl/manager/1.0/IServiceManager.h>
 #include <cutils/properties.h>
@@ -108,11 +110,41 @@ static void reportServices() {
     }
 }
 
+// Query only the two already running ROW services. Never send a candidate
+// credential, enroll a real user or accept a software keymaster on hardware.
+static bool checkHardware() {
+    using android::hardware::gatekeeper::V1_0::IGatekeeper;
+    using android::hardware::keymaster::V4_0::IKeymasterDevice;
+    using android::hardware::keymaster::V4_0::SecurityLevel;
+    using android::hardware::hidl_string;
+    for (const char* name : {"init.svc.j706f-keymaster", "init.svc.j706f-gatekeeper"}) {
+        char value[PROPERTY_VALUE_MAX]{};
+        property_get(name, value, "");
+        if (strcmp(value, "running")) return false;
+    }
+    auto gate = IGatekeeper::tryGetService("default");
+    auto km = IKeymasterDevice::tryGetService("default");
+    if (!gate || !km || !gate->ping().isOk()) return false;
+    bool secure = false;
+    auto result = km->getHardwareInfo([&](SecurityLevel level, const hidl_string&, const hidl_string&) {
+        secure = level == SecurityLevel::TRUSTED_ENVIRONMENT || level == SecurityLevel::STRONGBOX;
+    });
+    return result.isOk() && secure;
+}
+
 int main(int argc, char** argv) {
-    if (argc != 2 || strcmp(argv[1], "--status")) return 2;
+    if (argc != 2) return 2;
+    const bool hardware = !strcmp(argv[1], "--check-hardware");
+    if (!hardware && strcmp(argv[1], "--status")) return 2;
     if (!isolated()) {
         fprintf(stderr, "J706F: storage isolation check failed\n");
         return 1;
+    }
+    if (hardware) {
+        const bool ready = checkHardware();
+        printf("hardware_auth_services=%s\n", ready ? "ready" : "unavailable");
+        puts("userdata_access=disabled");
+        return ready ? 0 : 1;
     }
     android::fscrypt::EncryptionOptions policy;
     const bool parsed = android::fscrypt::ParseOptionsForApiLevel(
