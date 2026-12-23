@@ -61,7 +61,12 @@ TARGET_RECOVERY_DEVICE_MODULES += android.hardware.boot@1.0-impl-j706f
 TW_INCLUDE_LPDUMP := true
 TW_EXCLUDE_LPTOOLS := true
 TW_NO_SCREEN_BLANK := true
-TW_DEVICE_VERSION := J706F-beta3-14
+TW_DEVICE_VERSION := J706F-beta4-1
+# Match S630601 ROW boot header and Keymaster 4.0 OS/patchlevel configuration.
+PLATFORM_VERSION := 11
+PLATFORM_VERSION_LAST_STABLE := $(PLATFORM_VERSION)
+PLATFORM_SECURITY_PATCH := 2023-08-05
+VENDOR_SECURITY_PATCH := $(PLATFORM_SECURITY_PATCH)
 TARGET_RECOVERY_DEVICE_MODULES += j706f-fbe
 
 # Resolve the S630601 service ABI from platform libraries. The service
@@ -71,4 +76,4 @@ J706F_SECURITY_LIBS := android.hardware.gatekeeper@1.0 android.hardware.keymaste
     android.hidl.allocator@1.0 android.hidl.memory@1.0 android.hidl.memory.token@1.0 libhidlmemory libion
 TW_RECOVERY_ADDITIONAL_RELINK_LIBRARY_FILES += $(foreach name,$(J706F_SECURITY_LIBS),$(TARGET_OUT_SHARED_LIBRARIES)/$(name).so)
 TARGET_RECOVERY_DEVICE_MODULES += $(J706F_SECURITY_LIBS) libxml2.recovery
-TARGET_RECOVERY_DEVICE_MODULES += j706f-stage
+TARGET_RECOVERY_DEVICE_MODULES += j706f-stage j706f-decrypt

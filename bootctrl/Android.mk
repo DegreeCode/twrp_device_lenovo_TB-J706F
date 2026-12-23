@@ -44,3 +44,14 @@ LOCAL_SRC_FILES := StageMedia.cpp
 LOCAL_CPPFLAGS := -Wall -Wextra -Werror -std=c++17
 LOCAL_SHARED_LIBRARIES := libbase libcutils
 include $(BUILD_EXECUTABLE)
+
+include $(CLEAR_VARS)
+LOCAL_MODULE := j706f-decrypt
+LOCAL_MODULE_TAGS := optional
+LOCAL_MULTILIB := 64
+LOCAL_MODULE_PATH := $(TARGET_RECOVERY_ROOT_OUT)/system/bin
+LOCAL_SRC_FILES := DecryptData.cpp
+LOCAL_CPPFLAGS := -Wall -Wextra -Werror -std=c++17
+LOCAL_SHARED_LIBRARIES := android.hardware.gatekeeper@1.0 android.hardware.keymaster@4.0 \
+    libhidlbase libutils libcutils libbase libcrypto
+include $(BUILD_EXECUTABLE)

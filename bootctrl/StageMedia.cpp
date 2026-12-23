@@ -23,12 +23,19 @@ constexpr int kInput = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
 static bool activePolicy(int fd) {
     fscrypt_get_policy_ex_arg policy{};
     policy.policy_size = sizeof(policy.policy);
-    if (ioctl(fd, FS_IOC_GET_ENCRYPTION_POLICY_EX, &policy) ||
-        policy.policy.version != FSCRYPT_POLICY_V2) return false;
+    if (ioctl(fd, FS_IOC_GET_ENCRYPTION_POLICY_EX, &policy)) return false;
     fscrypt_get_key_status_arg status{};
-    status.key_spec.type = FSCRYPT_KEY_SPEC_TYPE_IDENTIFIER;
-    memcpy(status.key_spec.u.identifier, policy.policy.v2.master_key_identifier,
-           FSCRYPT_KEY_IDENTIFIER_SIZE);
+    if (policy.policy.version == FSCRYPT_POLICY_V1) {
+        status.key_spec.type = FSCRYPT_KEY_SPEC_TYPE_DESCRIPTOR;
+        memcpy(status.key_spec.u.descriptor, policy.policy.v1.master_key_descriptor,
+               FSCRYPT_KEY_DESCRIPTOR_SIZE);
+    } else if (policy.policy.version == FSCRYPT_POLICY_V2) {
+        status.key_spec.type = FSCRYPT_KEY_SPEC_TYPE_IDENTIFIER;
+        memcpy(status.key_spec.u.identifier, policy.policy.v2.master_key_identifier,
+               FSCRYPT_KEY_IDENTIFIER_SIZE);
+    } else {
+        return false;
+    }
     return !ioctl(fd, FS_IOC_GET_ENCRYPTION_KEY_STATUS, &status) &&
            status.status == FSCRYPT_KEY_STATUS_PRESENT;
 }

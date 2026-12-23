@@ -220,6 +220,9 @@ def check(args, tmp):
     beta = int(args.version.rsplit('-', 1)[1]) if args.version.startswith('beta1-') else 0
     beta2 = int(args.version.rsplit('-', 1)[1]) if args.version.startswith('beta2-') else 0
     beta3 = int(args.version.rsplit("-", 1)[1]) if args.version.startswith("beta3-") else 0
+    beta4 = int(args.version.rsplit("-", 1)[1]) if args.version.startswith("beta4-") else 0
+    if beta4:
+        beta3 = 14
     if beta3:
         beta2 = 10
     if beta2:
@@ -336,6 +339,15 @@ def check(args, tmp):
         require(re.search(r"^service j706f-qseecomd /system/bin/sh /system/etc/j706f-qseecomd\.sh\n    disabled\n    oneshot",
                           files["init.recovery.qcom.rc"].decode(), re.M), "automatic qseecomd service")
         extra_paths += ("system/lib64/libxml2.so",)
+    if beta4 >= 1:
+        tools += ("j706f-decrypt",)
+        require(b'J706F: /data read-only safety check failed' in files["system/bin/j706f-decrypt"],
+                "missing decrypt safety gate")
+        props = files["prop.default"]
+        require(b'ro.build.version.release=11\n' in props and
+                b'ro.build.version.security_patch=2023-08-05\n' in props and
+                b'ro.vendor.build.security_patch=2023-08-05\n' in props,
+                "missing ROW Keymaster OS/patchlevel props")
     check_dependencies(files, tmp / 'elf', tools, extra_paths)
     props = files['prop.default']
     require(b'ro.product.vendor.device=J706F\n' in props, 'device')
@@ -360,7 +372,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5', 'beta1-6', 'beta1-7', 'beta1-8', 'beta1-9', 'beta1-10', 'beta1-11', 'beta2-1', 'beta2-2', 'beta2-3', 'beta2-4', 'beta2-5', 'beta2-6', 'beta2-7', 'beta2-8', 'beta2-9', 'beta2-10', 'beta3-1', 'beta3-2', 'beta3-3', 'beta3-4', 'beta3-5', 'beta3-6', 'beta3-7', 'beta3-8', 'beta3-9', 'beta3-10', 'beta3-11', 'beta3-13', 'beta3-14'], default='beta3-14')
+    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5', 'beta1-6', 'beta1-7', 'beta1-8', 'beta1-9', 'beta1-10', 'beta1-11', 'beta2-1', 'beta2-2', 'beta2-3', 'beta2-4', 'beta2-5', 'beta2-6', 'beta2-7', 'beta2-8', 'beta2-9', 'beta2-10', 'beta3-1', 'beta3-2', 'beta3-3', 'beta3-4', 'beta3-5', 'beta3-6', 'beta3-7', 'beta3-8', 'beta3-9', 'beta3-10', 'beta3-11', 'beta3-13', 'beta3-14', 'beta4-1'], default='beta4-1')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:

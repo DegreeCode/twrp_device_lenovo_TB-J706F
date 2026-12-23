@@ -40,4 +40,6 @@ PRODUCT_COPY_FILES += \
 PRODUCT_COPY_FILES += \
     device/lenovo/J706F/recovery/root/j706f-security.sh:recovery/root/system/etc/j706f-security.sh \
     device/lenovo/J706F/recovery/root/j706f-qseecomd.sh:recovery/root/system/etc/j706f-qseecomd.sh
-PRODUCT_PACKAGES += j706f-stage
+PRODUCT_DEFAULT_PROPERTY_OVERRIDES += \
+    ro.vendor.build.security_patch=2023-08-05
+PRODUCT_PACKAGES += j706f-stage j706f-decrypt
