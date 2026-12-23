@@ -1,0 +1,11 @@
+2f819a9dfeb42dde1e4dfabfbed149c9e4372490c038491fc4487f993d8d8f3f  /vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti
+fef2131c0f82bf6ebc303c21b8edb6713f20a495c8b779fc0744483c23b92524  /vendor/bin/hw/android.hardware.keymaster@4.0-service-qti
+af035ebbfc687d101510020ca2614687cd55854c6e2c03a8b7dbaf20352984c6  /vendor/bin/hw/vendor.qti.hardware.qseecom@1.0-service
+46595aed5bf0b2a55cafa08ab494be2079c98eb0ba028c969efd4a8827cc0a29  /vendor/lib64/hw/android.hardware.gatekeeper@1.0-impl-qti.so
+65220076450e61ffcd609ecbed19aeec4289c0f75d0ce2d43b7295f9b090e080  /vendor/lib64/hw/vendor.qti.hardware.qseecom@1.0-impl.so
+61e981a54183a492b65567f310c3c982591f27ab274c802f5c439332de914c02  /vendor/lib64/libQSEEComAPI.so
+704892c5b1b42a81f14dc0130a36e781132c0b9757baae737c8220e3cc39f876  /vendor/lib64/libkeymasterdeviceutils.so
+e5f6521358a96de2279534dee18c02facc372834328c13d00b27945548b68b21  /vendor/lib64/libkeymasterutils.so
+a837390f4a9a1a8d02d16e304464905e6210d3e27f5359e2fc36ddbfebdb2513  /vendor/lib64/libqcbor.so
+b8eef49b6111512335aeb7f755db23a2f5e70c15f9841341c827332a5f2ae375  /vendor/lib64/libqtikeymaster4.so
+7c59ac2a8f4371dee11a04e9221e94676bb4ebe9997cab19159480fedf334214  /vendor/lib64/vendor.qti.hardware.qseecom@1.0.so

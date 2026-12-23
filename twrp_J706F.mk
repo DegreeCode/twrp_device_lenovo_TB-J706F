@@ -34,3 +34,6 @@ PRODUCT_COPY_FILES += \
     device/lenovo/J706F/prebuilt/j706f-rtc:recovery/root/j706f-rtc
 endif
 PRODUCT_PACKAGES += j706f-fbe
+
+PRODUCT_COPY_FILES += \
+    device/lenovo/J706F/recovery/root/j706f-row.sha256:recovery/root/system/etc/j706f-row.sha256

@@ -29,3 +29,9 @@ grep -q 'storage isolation check failed' /tmp/denied
 umount /metadata
 timeout 20 j706f-fbe --status | grep -qx 'userdata_access=disabled'
 echo 'PASS rejected occupied metadata and recovered after unmount'
+for name in android.hardware.gatekeeper@1.0 android.hardware.keymaster@4.0 android.hardware.keymaster@4.1 libion libhidlmemory; do
+    test -s /system/lib64/$name.so
+done
+test -s /system/etc/j706f-row.sha256
+if sha256sum -c /system/etc/j706f-row.sha256 >/tmp/vendor-check 2>&1; then exit 1; fi
+echo 'PASS platform ABI present and empty guest vendor rejected'
