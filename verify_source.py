@@ -354,6 +354,10 @@ def check(args, tmp):
         require(b'gatekeeper rejected credential' in files["system/bin/j706f-decrypt"],
                 "missing synthetic password credential path")
         extra_paths += ("system/lib64/libsqlite.so",)
+    if beta4 >= 4:
+        require(b'J706F: adding read-only Internal Storage to MTP' in recovery and
+                b'J706F: read-only /data unlocked on startup' in recovery,
+                "missing GUI read-only FBE and MTP integration")
     check_dependencies(files, tmp / 'elf', tools, extra_paths)
     props = files['prop.default']
     require(b'ro.product.vendor.device=J706F\n' in props, 'device')
@@ -378,7 +382,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5', 'beta1-6', 'beta1-7', 'beta1-8', 'beta1-9', 'beta1-10', 'beta1-11', 'beta2-1', 'beta2-2', 'beta2-3', 'beta2-4', 'beta2-5', 'beta2-6', 'beta2-7', 'beta2-8', 'beta2-9', 'beta2-10', 'beta3-1', 'beta3-2', 'beta3-3', 'beta3-4', 'beta3-5', 'beta3-6', 'beta3-7', 'beta3-8', 'beta3-9', 'beta3-10', 'beta3-11', 'beta3-13', 'beta3-14', 'beta4-1', 'beta4-2', 'beta4-3'], default='beta4-3')
+    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5', 'beta1-6', 'beta1-7', 'beta1-8', 'beta1-9', 'beta1-10', 'beta1-11', 'beta2-1', 'beta2-2', 'beta2-3', 'beta2-4', 'beta2-5', 'beta2-6', 'beta2-7', 'beta2-8', 'beta2-9', 'beta2-10', 'beta3-1', 'beta3-2', 'beta3-3', 'beta3-4', 'beta3-5', 'beta3-6', 'beta3-7', 'beta3-8', 'beta3-9', 'beta3-10', 'beta3-11', 'beta3-13', 'beta3-14', 'beta4-1', 'beta4-2', 'beta4-3', 'beta4-4'], default='beta4-4')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:

@@ -1,11 +1,16 @@
 #pragma once
 
 #include <fcntl.h>
+#include <openssl/crypto.h>
 #include <openssl/sha.h>
+#include <linux/fs.h>
 #include <linux/magic.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/system_properties.h>
 #include <sys/vfs.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <cstdint>
@@ -196,6 +201,87 @@ inline bool stageBoot(const std::string& path, const std::string& name,
     if (fd < 0) return false;
     ok = TEMP_FAILURE_RETRY(write(fd, data.data(), data.size())) == kBootBytes && !fsync(fd);
     return close(fd) == 0 && ok;
+}
+
+inline int runDataHelper(const char* arg, const std::string* stdinData = nullptr) {
+    int pipefd[2] = {-1, -1};
+    if (stdinData && pipe2(pipefd, O_CLOEXEC) != 0) return -1;
+    pid_t pid = fork();
+    if (pid < 0) {
+        if (pipefd[0] >= 0) close(pipefd[0]);
+        if (pipefd[1] >= 0) close(pipefd[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        if (stdinData) {
+            dup2(pipefd[0], STDIN_FILENO);
+            close(pipefd[0]);
+            close(pipefd[1]);
+        }
+        char* const argv[] = {
+            const_cast<char*>("/system/bin/sh"),
+            const_cast<char*>("/system/etc/j706f-data.sh"),
+            const_cast<char*>(arg),
+            nullptr,
+        };
+        execv(argv[0], argv);
+        _exit(127);
+    }
+    if (stdinData) {
+        close(pipefd[0]);
+        std::string payload = *stdinData + "\n";
+        (void)TEMP_FAILURE_RETRY(write(pipefd[1], payload.data(), payload.size()));
+        OPENSSL_cleanse(&payload[0], payload.size());
+        close(pipefd[1]);
+    }
+    int status = 0;
+    if (TEMP_FAILURE_RETRY(waitpid(pid, &status, 0)) < 0) return -1;
+    return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : -1;
+}
+
+inline bool prepareReadOnlyData(int& pwTypeOut, bool& unlockedOut) {
+    pwTypeOut = 0;
+    unlockedOut = false;
+    if (lab() || runDataHelper("de-init") != 0) return false;
+    int fd = open("/tmp/j706f-lock-type", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return false;
+    char buf[32]{};
+    ssize_t n = TEMP_FAILURE_RETRY(read(fd, buf, sizeof(buf) - 1));
+    close(fd);
+    if (n <= 0) return false;
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = '\0';
+    if (!strcmp(buf, "unlocked")) {
+        unlockedOut = true;
+        return true;
+    }
+    if (!strcmp(buf, "password")) { pwTypeOut = 1; return true; }
+    if (!strcmp(buf, "pattern")) { pwTypeOut = 2; return true; }
+    if (!strcmp(buf, "pin")) { pwTypeOut = 3; return true; }
+    return false;
+}
+
+inline bool decryptReadOnlyData(const std::string& password) {
+    if (lab() || password.empty()) return false;
+    return runDataHelper("ce-stdin", &password) == 0;
+}
+
+inline void lockReadOnlyData() {
+    if (lab()) return;
+    (void)runDataHelper("lock");
+}
+
+inline bool isReadOnlyInternalMedia() {
+    if (lab()) return false;
+    int ufd = open("/dev/block/by-name/userdata", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    int ro = 0;
+    struct stat ust{}, sst{};
+    struct statvfs vfs{};
+    bool ok = ufd >= 0 && !fstat(ufd, &ust) && S_ISBLK(ust.st_mode) &&
+              !ioctl(ufd, BLKROGET, &ro) && ro == 1 &&
+              !stat("/sdcard", &sst) && S_ISDIR(sst.st_mode) && sst.st_dev == ust.st_rdev &&
+              !statvfs("/sdcard", &vfs) && (vfs.f_flag & ST_RDONLY);
+    if (ufd >= 0) close(ufd);
+    return ok;
 }
 
 }  // namespace j706f
