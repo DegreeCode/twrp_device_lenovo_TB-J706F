@@ -37,6 +37,13 @@ on property:sys.usb.config=mtp,adb && property:sys.usb.ffs.ready=1 && property:s
 
 # These services are started only by an explicit, checked recovery session.
 # Keep the vendor library search path out of recovery and adbd.
+service j706f-qseecomd /system/bin/sh /system/etc/j706f-qseecomd.sh
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:recovery:s0
+
 service j706f-qsee /vendor/bin/hw/vendor.qti.hardware.qseecom@1.0-service
     disabled
     oneshot

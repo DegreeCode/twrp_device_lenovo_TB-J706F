@@ -3,10 +3,27 @@
 set -eu
 umask 077
 fail() { echo "J706F: $*" >&2; exit 1; }
+restore_nodes() {
+    for node in /dev/qseecom /dev/ion /dev/0:0:0:49476; do
+        if [ -c "$node" ]; then
+            chown root:root "$node" || true
+            chmod 0600 "$node" || true
+        fi
+    done
+}
 stop_all() {
-    for name in j706f-gatekeeper j706f-keymaster j706f-qsee; do
+    for name in j706f-gatekeeper j706f-keymaster j706f-qsee j706f-qseecomd; do
         stop "$name" || true
     done
+    restore_nodes
+    if [ -f /tmp/j706f-ssd.img ] && [ -f /tmp/j706f-ssd.sha256 ]; then
+        if sha256sum -c /tmp/j706f-ssd.sha256 >/dev/null 2>&1; then
+            echo 'J706F: ssd RAM copy unchanged'
+        else
+            echo 'J706F: warning: ssd RAM copy modified during session' >&2
+        fi
+    fi
+    rm -f /tmp/j706f-ssd.img /tmp/j706f-ssd.sha256 /tmp/j706f-hal-status
 }
 case "${1:-}" in
     stop) stop_all; exit 0;;
@@ -31,11 +48,33 @@ mount=$(awk '$2=="/vendor" && $3=="ext4" && $4 ~ /^ro,/ {print $1}' /proc/mounts
 test -n "$mount" && test "$(readlink -f "$mount")" = "$dev" || fail 'vendor is not mounted read-only'
 test -c /dev/qseecom || fail 'missing QSEECom driver'
 test -c /dev/ion || fail 'missing ION driver'
+test -c /dev/0:0:0:49476 || fail 'missing RPMB BSG node'
 grep -Fxq 'ro.vendor.build.version.incremental=TB-J706F_USR_S630601_2308281216_Q00067_ROW' /vendor/build.prop || fail 'unexpected ROW version'
 sha256sum -c /system/etc/j706f-row.sha256 >/dev/null || fail 'vendor service or library mismatch'
 echo 'J706F: verified read-only ROW security stack'
 test "$1" = start || exit 0
 trap stop_all EXIT
+ssd_bytes=$(blockdev --getsize64 /dev/block/by-name/ssd)
+test "$ssd_bytes" -gt 0 && test "$ssd_bytes" -le 65536 || fail 'unexpected ssd size'
+rm -f /tmp/j706f-ssd.img /tmp/j706f-ssd.sha256
+dd if=/dev/block/by-name/ssd of=/tmp/j706f-ssd.img bs=4096 count=$((ssd_bytes / 4096)) 2>/dev/null
+chmod 0600 /tmp/j706f-ssd.img
+sha256sum /tmp/j706f-ssd.img >/tmp/j706f-ssd.sha256
+chown system:drmrpc /dev/qseecom && chmod 0660 /dev/qseecom
+chown system:system /dev/ion && chmod 0664 /dev/ion
+chown system:system /dev/0:0:0:49476 && chmod 0600 /dev/0:0:0:49476
+setprop vendor.sys.listeners.registered "" || true
+start j706f-qseecomd
+ready=0
+for n in $(seq 1 10); do
+    test "$(getprop init.svc.j706f-qseecomd)" = running || fail 'service failed: j706f-qseecomd'
+    if [ "$(getprop vendor.sys.listeners.registered)" = true ]; then
+        ready=1
+        break
+    fi
+    sleep 1
+done
+test "$ready" = 1 || fail 'QSEECom listeners not registered'
 for name in j706f-qsee j706f-keymaster j706f-gatekeeper; do
     start "$name"
     sleep 1
@@ -45,6 +84,7 @@ for n in $(seq 1 10); do
     timeout 10 j706f-fbe --status >/tmp/j706f-hal-status
     if grep -Fxq 'hidl android.hardware.keymaster@4.0::IKeymasterDevice/default registered' /tmp/j706f-hal-status &&
        grep -Fxq 'hidl android.hardware.gatekeeper@1.0::IGatekeeper/default registered' /tmp/j706f-hal-status; then
+        timeout 10 j706f-fbe --check-hardware || fail 'hardware auth check failed'
         cat /tmp/j706f-hal-status
         trap - EXIT
         exit 0

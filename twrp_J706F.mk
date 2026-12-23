@@ -38,5 +38,6 @@ PRODUCT_PACKAGES += j706f-fbe
 PRODUCT_COPY_FILES += \
     device/lenovo/J706F/recovery/root/j706f-row.sha256:recovery/root/system/etc/j706f-row.sha256
 PRODUCT_COPY_FILES += \
-    device/lenovo/J706F/recovery/root/j706f-security.sh:recovery/root/system/etc/j706f-security.sh
+    device/lenovo/J706F/recovery/root/j706f-security.sh:recovery/root/system/etc/j706f-security.sh \
+    device/lenovo/J706F/recovery/root/j706f-qseecomd.sh:recovery/root/system/etc/j706f-qseecomd.sh
 PRODUCT_PACKAGES += j706f-stage

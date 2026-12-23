@@ -61,7 +61,7 @@ TARGET_RECOVERY_DEVICE_MODULES += android.hardware.boot@1.0-impl-j706f
 TW_INCLUDE_LPDUMP := true
 TW_EXCLUDE_LPTOOLS := true
 TW_NO_SCREEN_BLANK := true
-TW_DEVICE_VERSION := J706F-beta3-13
+TW_DEVICE_VERSION := J706F-beta3-14
 TARGET_RECOVERY_DEVICE_MODULES += j706f-fbe
 
 # Resolve the S630601 service ABI from platform libraries. The service
@@ -70,5 +70,5 @@ J706F_SECURITY_LIBS := android.hardware.gatekeeper@1.0 android.hardware.keymaste
     android.hardware.keymaster@4.0 android.hardware.keymaster@4.1 \
     android.hidl.allocator@1.0 android.hidl.memory@1.0 android.hidl.memory.token@1.0 libhidlmemory libion
 TW_RECOVERY_ADDITIONAL_RELINK_LIBRARY_FILES += $(foreach name,$(J706F_SECURITY_LIBS),$(TARGET_OUT_SHARED_LIBRARIES)/$(name).so)
-TARGET_RECOVERY_DEVICE_MODULES += $(J706F_SECURITY_LIBS)
+TARGET_RECOVERY_DEVICE_MODULES += $(J706F_SECURITY_LIBS) libxml2.recovery
 TARGET_RECOVERY_DEVICE_MODULES += j706f-stage

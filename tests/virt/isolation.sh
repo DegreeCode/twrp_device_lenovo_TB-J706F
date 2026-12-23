@@ -29,7 +29,7 @@ grep -q 'storage isolation check failed' /tmp/denied
 umount /metadata
 timeout 20 j706f-fbe --status | grep -qx 'userdata_access=disabled'
 echo 'PASS rejected occupied metadata and recovered after unmount'
-for name in android.hardware.gatekeeper@1.0 android.hardware.keymaster@4.0 android.hardware.keymaster@4.1 libion libhidlmemory; do
+for name in android.hardware.gatekeeper@1.0 android.hardware.keymaster@4.0 android.hardware.keymaster@4.1 libion libhidlmemory libxml2; do
     test -s /system/lib64/$name.so
 done
 test -s /system/etc/j706f-row.sha256
@@ -37,7 +37,7 @@ if sha256sum -c /system/etc/j706f-row.sha256 >/tmp/vendor-check 2>&1; then exit 
 echo 'PASS platform ABI present and empty guest vendor rejected'
 if sh /system/etc/j706f-security.sh start >/tmp/hal-denied 2>&1; then exit 1; fi
 grep -q 'no vendor execution in the lab' /tmp/hal-denied
-for name in j706f-qsee j706f-keymaster j706f-gatekeeper; do
+for name in j706f-qseecomd j706f-qsee j706f-keymaster j706f-gatekeeper; do
     test "$(getprop init.svc.$name)" != running
 done
 echo 'PASS vendor startup blocked in the diskless guest'
