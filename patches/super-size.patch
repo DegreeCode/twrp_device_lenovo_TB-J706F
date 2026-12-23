@@ -418,7 +418,7 @@ index 184cb16..a4b9ddb 100755
  }
  
 diff --git a/partitionmanager.cpp b/partitionmanager.cpp
-index 2766b4c..30996fe 100755
+index 2766b4c..9217bac 100755
 --- a/partitionmanager.cpp
 +++ b/partitionmanager.cpp
 @@ -62,6 +62,7 @@
@@ -562,9 +562,24 @@ index 2766b4c..30996fe 100755
  	// Average BPS
  	if (part_settings.img_time == 0)
  		part_settings.img_time = 1;
-@@ -1349,6 +1411,12 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
- 	if (!Mount_Current_Storage(true))
- 		return false;
+@@ -1346,9 +1408,25 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
+ 	gui_msg("restore_started=[RESTORE STARTED]");
+ 	gui_msg(Msg("restore_folder=Restore folder: '{1}'")(Restore_Name));
+ 
+-	if (!Mount_Current_Storage(true))
+-		return false;
++	struct stat restore_dir = {};
++	const bool restore_exists = stat(Restore_Name.c_str(), &restore_dir) == 0 &&
++	                            S_ISDIR(restore_dir.st_mode);
++	if (!restore_exists) {
++		if (!Mount_Current_Storage(true))
++			return false;
++		if (stat(Restore_Name.c_str(), &restore_dir) != 0 ||
++		    !S_ISDIR(restore_dir.st_mode)) {
++			LOGERR("J706F: restore folder unavailable\n");
++			return false;
++		}
++	}
  
 +	struct stat pending = {};
 +	if (lstat((Restore_Name + "/.j706f-incomplete").c_str(), &pending) == 0 || errno != ENOENT) {
@@ -575,7 +590,7 @@ index 2766b4c..30996fe 100755
  	DataManager::GetValue(TW_SKIP_DIGEST_CHECK_VAR, check_digest);
  	if (check_digest > 0) {
  		// Check Digest files first before restoring to ensure that all of them match before starting a restore
-@@ -1359,6 +1427,33 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
+@@ -1359,6 +1437,33 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
  	}
  	gui_msg("calc_restore=Calculating restore details...");
  	DataManager::GetValue("tw_restore_selected", Restore_List);
@@ -609,7 +624,7 @@ index 2766b4c..30996fe 100755
  
  	if (!Restore_List.empty()) {
  		end_pos = Restore_List.find(";", start_pos);
-@@ -1372,12 +1467,28 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
+@@ -1372,12 +1477,28 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
  				}
  
  				string Full_Filename = part_settings.Backup_Folder + "/" + part_settings.Part->Backup_FileName;
@@ -639,7 +654,7 @@ index 2766b4c..30996fe 100755
  					return false;
  				part_settings.partition_count++;
  				part_settings.total_restore_size += part_settings.Part->Get_Restore_Size(&part_settings);
-@@ -2221,7 +2332,12 @@ int TWPartitionManager::Decrypt_Device(string Password, int user_id) {
+@@ -2221,7 +2342,12 @@ int TWPartitionManager::Decrypt_Device(string Password, int user_id) {
  	}
  	return 0;
  #else
@@ -653,7 +668,7 @@ index 2766b4c..30996fe 100755
  	return -1;
  #endif
  	return 1;
-@@ -2832,6 +2948,16 @@ void TWPartitionManager::Add_All_MTP_Storage(void) {
+@@ -2832,6 +2958,16 @@ void TWPartitionManager::Add_All_MTP_Storage(void) {
  		if ((*iter)->Is_Storage && (*iter)->Is_Present && (*iter)->Mount(false))
  			Add_Remove_MTP_Storage((*iter), MTP_MESSAGE_ADD_STORAGE);
  	}
@@ -670,7 +685,7 @@ index 2766b4c..30996fe 100755
  #else
  	return;
  #endif
-@@ -2996,84 +3122,53 @@ bool TWPartitionManager::Remove_MTP_Storage(unsigned int Storage_ID) {
+@@ -2996,84 +3132,53 @@ bool TWPartitionManager::Remove_MTP_Storage(unsigned int Storage_ID) {
  }
  
  bool TWPartitionManager::Flash_Image(string& path, string& filename) {
@@ -791,7 +806,7 @@ index 2766b4c..30996fe 100755
  	gui_highlight("flash_done=IMAGE FLASH COMPLETED]");
  	return true;
  }
-@@ -3292,37 +3387,42 @@ void TWPartitionManager::Override_Active_Slot(const string& Slot) {
+@@ -3292,37 +3397,42 @@ void TWPartitionManager::Override_Active_Slot(const string& Slot) {
  	PartitionManager.Update_System_Details();
  }
  
@@ -839,7 +854,7 @@ index 2766b4c..30996fe 100755
  }
  string TWPartitionManager::Get_Active_Slot_Suffix() {
  	if (Active_Slot_Display == "A")
-@@ -3648,12 +3748,14 @@ void TWPartitionManager::Setup_Super_Partition() {
+@@ -3648,12 +3758,14 @@ void TWPartitionManager::Setup_Super_Partition() {
  		list_size--;
  	}
  	superPartition->Backup_Display_Name += ")";
@@ -855,7 +870,7 @@ index 2766b4c..30996fe 100755
  	Add_Partition(superPartition);
  	PartitionManager.Output_Partition(superPartition);
  }
-@@ -3703,28 +3805,8 @@ bool TWPartitionManager::Recreate_Logs_Dir() {
+@@ -3703,28 +3815,8 @@ bool TWPartitionManager::Recreate_Logs_Dir() {
  }
  
  void TWPartitionManager::Unlock_Block_Partitions() {
@@ -1003,23 +1018,86 @@ index eedc581..2c35c41 100644
  	time_t StartupTime = time(NULL);
  	printf("Starting TWRP %s-%s on %s (pid %d)\n", TW_VERSION_STR, TW_GIT_REVISION, ctime(&StartupTime), getpid());
  
+diff --git a/twrpinstall/adb_install.cpp b/twrpinstall/adb_install.cpp
+index 5486b7e..7d115e4 100755
+--- a/twrpinstall/adb_install.cpp
++++ b/twrpinstall/adb_install.cpp
+@@ -278,7 +278,7 @@ static void ListenAndExecuteMinadbdCommands(
+ static void CreateMinadbdServiceAndExecuteCommands(
+     const std::map<MinadbdCommand, CommandFunction>& command_map,
+     bool rescue_mode __unused, std::string install_file __unused) {
+-  signal(SIGPIPE, SIG_IGN);
++  auto prev_sigpipe = signal(SIGPIPE, SIG_IGN);
+ 
+   android::base::unique_fd recovery_socket;
+   android::base::unique_fd minadbd_socket;
+@@ -332,7 +332,7 @@ static void CreateMinadbdServiceAndExecuteCommands(
+     }
+   }
+ 
+-  signal(SIGPIPE, SIG_DFL);
++  signal(SIGPIPE, prev_sigpipe);
+ }
+ 
+   int twrp_sideload(const char* install_file, Device::BuiltinAction* reboot_action) {
 diff --git a/twrpinstall/twinstall.cpp b/twrpinstall/twinstall.cpp
-index 6abccea..43d30b6 100755
+index 6abccea..51d5828 100755
 --- a/twrpinstall/twinstall.cpp
 +++ b/twrpinstall/twinstall.cpp
-@@ -21,6 +21,11 @@
+@@ -21,10 +21,18 @@
  #define _GNU_SOURCE
  #endif
  
 +#include <algorithm>
 +#include <map>
 +#include <sstream>
++#include <vector>
 +#include <openssl/base64.h>
 +#include <openssl/sha.h>
  #include <ctype.h>
  #include <errno.h>
  #include <fcntl.h>
-@@ -238,6 +243,108 @@ static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype)
++#include <linux/fs.h>
+ #include <limits.h>
++#include <sys/ioctl.h>
+ #include <sys/mman.h>
+ #include <sys/stat.h>
+ #include <sys/wait.h>
+@@ -153,10 +161,22 @@ static int Prepare_Update_Binary(ZipArchiveHandle Zip) {
+ }
+ 
+ 
++namespace {
++bool EnforceProtectedPartitionsRo();
++}
++
+ static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype) {
+ 	int ret_val, pipe_fd[2], status, zip_verify;
+ 	char buffer[1024];
+ 	FILE* child_data;
++	if (ztype != UPDATE_BINARY_ZIP_TYPE) {
++		LOGERR("J706F: non-updater ZIP execution denied\n");
++		return INSTALL_ERROR;
++	}
++	if (!EnforceProtectedPartitionsRo()) {
++		LOGERR("J706F: partition protection check failed before ZIP install\n");
++		return INSTALL_ERROR;
++	}
+ 	pipe(pipe_fd);
+ 
+ 	std::vector<std::string> args;
+@@ -232,12 +252,182 @@ static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype)
+ 	fclose(child_data);
+ 
+ 	int waitrc = TWFunc::Wait_For_Child(pid, &status, "Updater");
++	const bool relocked = EnforceProtectedPartitionsRo();
++	if (!relocked) {
++		LOGERR("J706F: partition protection check failed after ZIP install\n");
++		return INSTALL_ERROR;
++	}
+ 	if (waitrc != 0)
+ 		return INSTALL_ERROR;
+ 
  	return INSTALL_SUCCESS;
  }
  
@@ -1090,7 +1168,65 @@ index 6abccea..43d30b6 100755
 +	return MatchOtaHash(&full, fields["FILE_HASH"]) && MatchOtaHash(&meta, fields["METADATA_HASH"]);
 +}
 +
-+bool AllowLabUpdater(Package* package, ZipArchiveHandle zip) {
++bool EnforceProtectedPartitionsRo() {
++	static const char* const kPermanent[] = {
++		"persist", "ssd", "keystore", "frp", "fpinfo", "lenovocust",
++		"lenovoraw", "cdt", "ddr", "devinfo", "dip", "spunvm", "limits",
++		"uefivarstore", "secdata", "modemst1", "modemst2", "fsg", "fsc"
++	};
++	static const char* const kPrivate[] = {"userdata", "metadata", "misc"};
++	static const char* const kOsTier[] = {
++		"boot_a", "boot_b", "recovery_a", "recovery_b", "dtbo_a", "dtbo_b",
++		"vbmeta_a", "vbmeta_b", "vbmeta_system_a", "vbmeta_system_b", "super"
++	};
++	static_assert(sizeof(kPermanent) / sizeof(kPermanent[0]) == 19,
++	              "J706F permanent protected partition count");
++	static_assert(sizeof(kPrivate) / sizeof(kPrivate[0]) == 3,
++	              "J706F private partition count");
++	static_assert(sizeof(kOsTier) / sizeof(kOsTier[0]) == 11,
++	              "J706F OS-tier partition count");
++	static_assert(sizeof(kPermanent) / sizeof(kPermanent[0]) +
++	              sizeof(kPrivate) / sizeof(kPrivate[0]) +
++	              sizeof(kOsTier) / sizeof(kOsTier[0]) == 33,
++	              "J706F protected partition total");
++
++	const char* const* const groups[] = {kPermanent, kPrivate, kOsTier};
++	const size_t group_sizes[] = {19, 3, 11};
++	bool ok = true;
++	std::vector<dev_t> seen;
++	for (size_t g = 0; g < sizeof(groups) / sizeof(groups[0]); ++g) {
++		for (size_t i = 0; i < group_sizes[g]; ++i) {
++			const char* name = groups[g][i];
++			const std::string path = std::string("/dev/block/by-name/") + name;
++			int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
++			bool valid = fd >= 0;
++			struct stat st = {};
++			if (!valid || fstat(fd, &st) != 0 || !S_ISBLK(st.st_mode)) {
++				valid = false;
++			} else if (std::find(seen.begin(), seen.end(), st.st_rdev) != seen.end()) {
++				valid = false;
++			} else {
++				int lock = 1;
++				int state = 0;
++				if (ioctl(fd, BLKROSET, &lock) != 0 ||
++				    ioctl(fd, BLKROGET, &state) != 0 || state != 1) {
++					valid = false;
++				}
++			}
++			if (fd >= 0)
++				close(fd);
++			if (valid) {
++				seen.push_back(st.st_rdev);
++			} else {
++				LOGERR("J706F: cannot enforce read-only protection on %s\n", name);
++				ok = false;
++			}
++		}
++	}
++	return ok;
++}
++
++bool AllowControlledUpdater(Package* package, ZipArchiveHandle zip) {
 +	ZipEntry64 payload{}, props{}, metadata{}, updater{}, proto{};
 +	const bool has_payload = FindEntry(zip, "payload.bin", &payload) == 0;
 +	const bool has_props = FindEntry(zip, AB_OTA, &props) == 0;
@@ -1117,10 +1253,15 @@ index 6abccea..43d30b6 100755
 +		}
 +		return false;
 +	}
-+	char serial[PROPERTY_VALUE_MAX]{}, lab[PROPERTY_VALUE_MAX]{};
-+	property_get("ro.boot.serialno", serial, "");
-+	property_get("ro.boot.j706f_lab", lab, "");
-+	return has_binary && !strcmp(serial, "lab") && !strcmp(lab, "1");
++	if (!has_binary) return false;
++	char device[PROPERTY_VALUE_MAX]{};
++	property_get("ro.product.vendor.device", device, "");
++	if (strcmp(device, "J706F") != 0) {
++		LOGERR("J706F: ZIP installation denied on unexpected device\n");
++		return false;
++	}
++	LOGINFO("J706F: controlled update-binary ZIP allowed\n");
++	return true;
 +}
 +
 +}  // namespace
@@ -1128,11 +1269,11 @@ index 6abccea..43d30b6 100755
  int TWinstall_zip(const char* path, int* wipe_cache, bool check_for_digest) {
  	int ret_val, zip_verify = 1, unmount_system = 1, reflashtwrp = 0;
  
-@@ -295,6 +402,11 @@ int TWinstall_zip(const char* path, int* wipe_cache, bool check_for_digest) {
+@@ -295,6 +485,11 @@ int TWinstall_zip(const char* path, int* wipe_cache, bool check_for_digest) {
  		return INSTALL_CORRUPT;
  	}
  
-+	if (!AllowLabUpdater(package.get(), Zip)) {
++	if (!AllowControlledUpdater(package.get(), Zip)) {
 +		LOGERR("J706F: ZIP installation blocked by read-only policy\n");
 +		return INSTALL_ERROR;
 +	}

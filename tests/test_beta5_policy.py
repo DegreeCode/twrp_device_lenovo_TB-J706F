@@ -1,4 +1,4 @@
-"""Host tests for the Beta 5-1 controlled raw-write policy and image headers."""
+"""Host tests for the Beta 5-1 / Beta 5-2 controlled-write, partition and ZIP policies."""
 
 from pathlib import Path
 import subprocess
@@ -6,6 +6,68 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+PATCH = (ROOT / "patches/super-size.patch").read_text()
+
+
+def patch_added(start_marker, end_marker):
+    """Return an inclusive contiguous added-code region from the patch."""
+    start = PATCH.index(start_marker)
+    end = PATCH.index(end_marker, start) + len(end_marker)
+    lines = PATCH[start:end].splitlines()
+    assert all(line.startswith("+") for line in lines), "markers must select added lines"
+    return "\n".join(line[1:] for line in lines)
+
+
+def patch_added_between(start_marker, end_marker):
+    """Return added code between two added-line markers, excluding the end marker."""
+    start = PATCH.index(start_marker)
+    end = PATCH.index(end_marker, start)
+    lines = PATCH[start:end].splitlines()
+    assert all(line.startswith("+") for line in lines), "markers must select added lines"
+    return "\n".join(line[1:] for line in lines)
+
+
+def patch_added_region(start_marker, end_marker):
+    """Return only added lines within a patch region with mixed context."""
+    start = PATCH.index(start_marker)
+    end = PATCH.index(end_marker, start)
+    return "\n".join(line[1:] for line in PATCH[start:end].splitlines()
+                     if line.startswith("+"))
+
+
+def patch_reconstructed(start_marker, end_marker):
+    """Return patch context and added lines between markers as source text."""
+    start = PATCH.index(start_marker)
+    end = PATCH.index(end_marker, start)
+    lines = []
+    for line in PATCH[start:end].splitlines():
+        if line.startswith(("@@", "diff --git", "index ")):
+            continue
+        if line.startswith(("+", " ", "-")):
+            lines.append(line[1:])
+        else:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+ENFORCE_FUNCTION = patch_added(
+    "+bool EnforceProtectedPartitionsRo() {",
+    "+\treturn ok;\n+}",
+)
+ALLOW_FUNCTIONS = (
+    patch_added_between("+using Fields = std::map", "+bool EnforceProtectedPartitionsRo() {")
+    + "\n"
+    + patch_added_between("+bool AllowControlledUpdater(", "+}  // namespace")
+)
+RESTORE_GATE_START = "+\tstruct stat restore_dir = {};"
+_restore_log = '+\t\t\tLOGERR("J706F: restore folder unavailable\\n");'
+RESTORE_GATE_END = "\n+\t}"
+_restore_start = PATCH.index(RESTORE_GATE_START)
+_restore_log_at = PATCH.index(_restore_log, _restore_start)
+_restore_end = PATCH.index(RESTORE_GATE_END, _restore_log_at) + len(RESTORE_GATE_END)
+RESTORE_GATE_FUNCTION = "\n".join(
+    line[1:] for line in PATCH[_restore_start:_restore_end].splitlines()
+)
 
 
 HARNESS = r"""
@@ -489,6 +551,705 @@ class Beta5PolicyTest(unittest.TestCase):
                 input=HARNESS, text=True, check=True,
             )
             subprocess.run([str(binary)], check=True)
+
+
+ENFORCE_HARNESS = r"""
+#include <algorithm>
+#include <cassert>
+#include <cerrno>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <linux/fs.h>
+#include <map>
+#include <string>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
+
+static std::vector<std::string> errors;
+static void addLog(const char* fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    errors.push_back(buf);
+}
+#define LOGERR(...) addLog(__VA_ARGS__)
+
+enum class Fault { None, Open, Regular, Duplicate, Set, GetIoctl, Unlocked };
+static Fault fault = Fault::None;
+static size_t faultIndex = 0;
+static std::map<int, size_t> fdIndex;
+static std::map<int, int> roState;
+static std::vector<std::string> openedPaths;
+static std::vector<int> setValues;
+static std::vector<int> readbackValues;
+static int openCalls = 0;
+static int getCalls = 0;
+static int closeCalls = 0;
+static int nextFd = 100;
+
+static int fake_open(const char* path, int flags) {
+    assert(flags == (O_RDONLY | O_CLOEXEC));
+    ++openCalls;
+    openedPaths.push_back(path);
+    const size_t idx = openedPaths.size() - 1;
+    if (fault == Fault::Open && idx == faultIndex) {
+        errno = ENOENT;
+        return -1;
+    }
+    const int fd = nextFd++;
+    fdIndex[fd] = idx;
+    return fd;
+}
+
+static int fake_fstat(int fd, struct stat* st) {
+    std::memset(st, 0, sizeof(*st));
+    const auto it = fdIndex.find(fd);
+    assert(it != fdIndex.end());
+    const size_t idx = it->second;
+    st->st_mode = (fault == Fault::Regular && idx == faultIndex) ? S_IFREG : S_IFBLK;
+    dev_t rdev = static_cast<dev_t>(1000 + idx);
+    if (fault == Fault::Duplicate && idx == faultIndex) {
+        rdev = idx == 0 ? static_cast<dev_t>(1001) : static_cast<dev_t>(1000);
+    }
+    st->st_rdev = rdev;
+    st->st_size = 4096;
+    return 0;
+}
+
+static int fake_ioctl(int fd, unsigned long request, int* arg) {
+    const auto it = fdIndex.find(fd);
+    assert(it != fdIndex.end());
+    const size_t idx = it->second;
+    if (request == BLKROSET) {
+        assert(arg && *arg == 1);
+        setValues.push_back(*arg);
+        if (fault == Fault::Set && idx == faultIndex) return -1;
+        roState[fd] = *arg;
+        return 0;
+    }
+    assert(request == BLKROGET);
+    ++getCalls;
+    if (fault == Fault::GetIoctl && idx == faultIndex) return -1;
+    const int value = (fault == Fault::Unlocked && idx == faultIndex) ? 0 : roState[fd];
+    *arg = value;
+    readbackValues.push_back(value);
+    return 0;
+}
+
+static int fake_close(int fd) {
+    ++closeCalls;
+    fdIndex.erase(fd);
+    return 0;
+}
+
+#define open fake_open
+#define fstat fake_fstat
+#define ioctl fake_ioctl
+#define close fake_close
+""" + ENFORCE_FUNCTION + r"""
+
+static void resetIo(Fault nextFault, size_t nextIndex) {
+    fault = nextFault;
+    faultIndex = nextIndex;
+    errors.clear();
+    fdIndex.clear();
+    roState.clear();
+    openedPaths.clear();
+    setValues.clear();
+    readbackValues.clear();
+    openCalls = 0;
+    getCalls = 0;
+    closeCalls = 0;
+    nextFd = 100;
+}
+
+static std::string expectedPath(size_t i) {
+    static const char* const groups[] = {
+        "persist", "ssd", "keystore", "frp", "fpinfo", "lenovocust",
+        "lenovoraw", "cdt", "ddr", "devinfo", "dip", "spunvm", "limits",
+        "uefivarstore", "secdata", "modemst1", "modemst2", "fsg", "fsc",
+        "userdata", "metadata", "misc",
+        "boot_a", "boot_b", "recovery_a", "recovery_b", "dtbo_a", "dtbo_b",
+        "vbmeta_a", "vbmeta_b", "vbmeta_system_a", "vbmeta_system_b", "super",
+    };
+    static_assert(sizeof(groups) / sizeof(groups[0]) == 33, "partition list");
+    return std::string("/dev/block/by-name/") + groups[i];
+}
+
+int main() {
+    resetIo(Fault::None, 0);
+    assert(EnforceProtectedPartitionsRo());
+    assert(openCalls == 33 && openedPaths.size() == 33);
+    for (size_t i = 0; i < 33; ++i) {
+        assert(openedPaths[i] == expectedPath(i));
+    }
+    assert(setValues.size() == 33);
+    assert(std::all_of(setValues.begin(), setValues.end(),
+                       [](int v) { return v == 1; }));
+    assert(getCalls == 33 && readbackValues.size() == 33);
+    assert(std::all_of(readbackValues.begin(), readbackValues.end(),
+                       [](int v) { return v == 1; }));
+    assert(closeCalls == 33 && errors.empty());
+
+    for (size_t target = 0; target < 33; ++target) {
+        for (Fault f : {Fault::Open, Fault::Regular, Fault::Duplicate,
+                        Fault::Set, Fault::GetIoctl, Fault::Unlocked}) {
+            resetIo(f, target);
+            assert(!EnforceProtectedPartitionsRo());
+            assert(openCalls == 33 && openedPaths.size() == 33);
+            for (size_t i = 0; i < 33; ++i) {
+                assert(openedPaths[i] == expectedPath(i));
+            }
+            // Every remaining partition is still inspected before returning false.
+            for (size_t i = target + 1; i < 33; ++i) {
+                assert(openedPaths[i] == expectedPath(i));
+            }
+            assert(openedPaths.back() == "/dev/block/by-name/super");
+            assert(errors.size() == 1);
+            if (f == Fault::Open || f == Fault::Regular || f == Fault::Duplicate) {
+                assert(closeCalls == (f == Fault::Open ? 32 : 33));
+                assert(setValues.size() == 32);
+                assert(getCalls == 32 && readbackValues.size() == 32);
+                assert(std::all_of(readbackValues.begin(), readbackValues.end(),
+                                   [](int v) { return v == 1; }));
+            } else if (f == Fault::Set) {
+                assert(closeCalls == 33 && setValues.size() == 33);
+                assert(std::all_of(setValues.begin(), setValues.end(),
+                                   [](int v) { return v == 1; }));
+                assert(getCalls == 32 && readbackValues.size() == 32);
+            } else if (f == Fault::GetIoctl) {
+                assert(closeCalls == 33);
+                assert(setValues.size() == 33 && getCalls == 33);
+                assert(readbackValues.size() == 32);
+            } else {
+                assert(closeCalls == 33);
+                assert(setValues.size() == 33 && getCalls == 33);
+                assert(readbackValues.size() == 33);
+                assert(std::count(readbackValues.begin(), readbackValues.end(), 0) == 1);
+            }
+        }
+    }
+    return 0;
+}
+"""
+
+
+ALLOW_HARNESS = r"""
+#include <algorithm>
+#include <cassert>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <openssl/evp.h>
+#include <openssl/sha.h>
+#include <sstream>
+#include <string>
+#include <vector>
+
+static constexpr int kCompressStored = 0;
+static constexpr char UPDATE_BINARY_NAME[] =
+    "META-INF/com/google/android/update-binary";
+static constexpr char AB_OTA[] = "payload_properties.txt";
+static constexpr int PROPERTY_VALUE_MAX = 92;
+
+static std::vector<std::string> errors;
+static std::vector<std::string> infos;
+static void addLog(std::vector<std::string>& sink, const char* fmt, ...) {
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    sink.push_back(buf);
+}
+#define LOGERR(...) addLog(errors, __VA_ARGS__)
+#define LOGINFO(...) addLog(infos, __VA_ARGS__)
+
+static std::map<std::string, std::string> props;
+static int property_get(const char* name, char* value, const char* def) {
+    const auto it = props.find(name);
+    const std::string v = it == props.end() ? std::string(def) : it->second;
+    std::memcpy(value, v.c_str(), v.size() + 1);
+    return static_cast<int>(v.size());
+}
+
+struct ZipEntry64 {
+    uint64_t uncompressed_length = 0;
+    int64_t offset = 0;
+    uint64_t compressed_length = 0;
+    int method = 0;
+};
+
+struct FakeEntry {
+    std::string bytes;
+    int method = kCompressStored;
+    uint64_t offset = 0;
+};
+
+struct ZipArchive {
+    std::map<std::string, FakeEntry> entries;
+    uint64_t nextOffset = 1;
+};
+using ZipArchiveHandle = ZipArchive*;
+
+static uint64_t addEntry(ZipArchive& zip, const std::string& name,
+                         const std::string& bytes, int method = kCompressStored) {
+    FakeEntry entry;
+    entry.bytes = bytes;
+    entry.method = method;
+    entry.offset = zip.nextOffset++;
+    zip.entries[name] = entry;
+    return entry.offset;
+}
+
+static int FindEntry(ZipArchiveHandle zip, const char* name, ZipEntry64* entry) {
+    const auto it = zip->entries.find(name);
+    if (it == zip->entries.end()) return -1;
+    entry->uncompressed_length = it->second.bytes.size();
+    entry->compressed_length = it->second.bytes.size();
+    entry->offset = static_cast<int64_t>(it->second.offset);
+    entry->method = it->second.method;
+    return 0;
+}
+
+static int ExtractToMemory(ZipArchiveHandle zip, const ZipEntry64* entry,
+                           uint8_t* dest, size_t size) {
+    for (const auto& item : zip->entries) {
+        if (item.second.offset != static_cast<uint64_t>(entry->offset)) continue;
+        if (item.second.bytes.size() != size) return -1;
+        std::memcpy(dest, item.second.bytes.data(), size);
+        return 0;
+    }
+    return -1;
+}
+
+struct Package {
+    std::vector<uint8_t> data;
+    uint64_t GetPackageSize() const { return data.size(); }
+    bool ReadFullyAtOffset(uint8_t* dest, size_t count, int64_t offset) const {
+        if (offset < 0 || static_cast<uint64_t>(offset) > data.size() ||
+            count > data.size() - static_cast<uint64_t>(offset)) return false;
+        std::memcpy(dest, data.data() + offset, count);
+        return true;
+    }
+};
+""" + ALLOW_FUNCTIONS + r"""
+
+static void resetAllow(const std::string& device = "J706F") {
+    errors.clear();
+    infos.clear();
+    props.clear();
+    props["ro.product.vendor.device"] = device;
+}
+
+static bool hasLog(const std::vector<std::string>& logs, const std::string& needle) {
+    return std::any_of(logs.begin(), logs.end(), [&](const std::string& line) {
+        return line.find(needle) != std::string::npos;
+    });
+}
+
+static void appendBe32(std::string& out, uint32_t value) {
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        out.push_back(static_cast<char>((value >> shift) & 0xff));
+    }
+}
+
+static void appendBe64(std::string& out, uint64_t value) {
+    for (int shift = 56; shift >= 0; shift -= 8) {
+        out.push_back(static_cast<char>((value >> shift) & 0xff));
+    }
+}
+
+static std::string sha256B64(const std::string& data) {
+    unsigned char digest[SHA256_DIGEST_LENGTH];
+    unsigned int length = 0;
+    EVP_MD_CTX* ctx = EVP_MD_CTX_new();
+    assert(ctx);
+    assert(EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr) == 1);
+    assert(EVP_DigestUpdate(ctx, data.data(), data.size()) == 1);
+    assert(EVP_DigestFinal_ex(ctx, digest, &length) == 1);
+    EVP_MD_CTX_free(ctx);
+    assert(length == SHA256_DIGEST_LENGTH);
+    unsigned char text[45];
+    const int encoded = EVP_EncodeBlock(text, digest, length);
+    assert(encoded == 44);
+    return std::string(reinterpret_cast<char*>(text), encoded);
+}
+
+static std::string makeOtaProps(const std::string& payload,
+                                const std::string& metadata) {
+    return "FILE_SIZE=" + std::to_string(payload.size()) + "\n" +
+           "FILE_HASH=" + sha256B64(payload) + "\n" +
+           "METADATA_SIZE=" + std::to_string(metadata.size()) + "\n" +
+           "METADATA_HASH=" + sha256B64(metadata) + "\n";
+}
+
+static void addValidOta(ZipArchive& zip, Package& package,
+                        const std::string& preDevice) {
+    const std::string manifest("\x18\x80\x20", 3);
+    std::string metadata = "CrAU";
+    appendBe64(metadata, 2);
+    appendBe64(metadata, manifest.size());
+    appendBe32(metadata, 0);
+    metadata += manifest;
+    const std::string payload = metadata + std::string(150000, 'P');
+    addEntry(zip, "payload.bin", payload);
+    zip.entries["payload.bin"].offset = 0;
+    package.data.assign(payload.begin(), payload.end());
+    addEntry(zip, AB_OTA, makeOtaProps(payload, metadata));
+    addEntry(zip, "META-INF/com/android/metadata",
+             "ota-type=AB\npre-device=" + preDevice + "\n");
+}
+
+int main() {
+    // Standard update-binary ZIP on J706F without lab mode.
+    resetAllow();
+    {
+        ZipArchive zip;
+        Package package;
+        addEntry(zip, UPDATE_BINARY_NAME, "updater");
+        assert(AllowControlledUpdater(&package, &zip));
+        assert(hasLog(infos, "J706F: controlled update-binary ZIP allowed"));
+        assert(errors.empty());
+        assert(props.find("ro.boot.j706f_lab") == props.end());
+    }
+
+    // Standard update-binary ZIP on an unexpected device.
+    resetAllow("OTHER");
+    {
+        ZipArchive zip;
+        Package package;
+        addEntry(zip, UPDATE_BINARY_NAME, "updater");
+        assert(!AllowControlledUpdater(&package, &zip));
+        assert(hasLog(errors, "J706F: ZIP installation denied on unexpected device"));
+        assert(!hasLog(infos, "J706F: controlled update-binary ZIP allowed"));
+    }
+
+    // Non-OTA ZIP without update-binary.
+    resetAllow();
+    {
+        ZipArchive zip;
+        Package package;
+        addEntry(zip, "META-INF/com/google/android/updater-script", "ui_print");
+        assert(!AllowControlledUpdater(&package, &zip));
+        assert(!hasLog(infos, "J706F: controlled update-binary ZIP allowed"));
+    }
+
+    // Any A/B OTA indicator is rejected, with or without update-binary.
+    for (const char* indicator : {"payload.bin", "payload_properties.txt",
+                                  "META-INF/com/android/metadata",
+                                  "META-INF/com/android/metadata.pb"}) {
+        for (bool withBinary : {false, true}) {
+            resetAllow();
+            ZipArchive zip;
+            Package package;
+            if (withBinary) addEntry(zip, UPDATE_BINARY_NAME, "updater");
+            addEntry(zip, indicator, "indicator-bytes");
+            assert(!AllowControlledUpdater(&package, &zip));
+            assert(hasLog(errors, "J706F: unsupported OTA package layout"));
+            assert(!hasLog(infos, "J706F: controlled update-binary ZIP allowed"));
+        }
+    }
+
+    // A valid A/B OTA envelope is inspected but never allowed.
+    resetAllow();
+    {
+        ZipArchive zip;
+        Package package;
+        addValidOta(zip, package, "J706F");
+        assert(!AllowControlledUpdater(&package, &zip));
+        assert(hasLog(infos, "J706F: OTA envelope verified, installation disabled"));
+        assert(!hasLog(infos, "J706F: controlled update-binary ZIP allowed"));
+        assert(errors.empty());
+    }
+
+    // A/B OTA device check still rejects a foreign pre-device envelope.
+    resetAllow();
+    {
+        ZipArchive zip;
+        Package package;
+        addValidOta(zip, package, "OTHER");
+        assert(!AllowControlledUpdater(&package, &zip));
+        assert(hasLog(errors, "J706F: OTA device mismatch"));
+        assert(!hasLog(infos, "J706F: OTA envelope verified, installation disabled"));
+        assert(!hasLog(infos, "J706F: controlled update-binary ZIP allowed"));
+    }
+
+    // Mixed update-binary + payload.bin is always rejected as an OTA layout.
+    resetAllow();
+    {
+        ZipArchive zip;
+        Package package;
+        addValidOta(zip, package, "J706F");
+        addEntry(zip, UPDATE_BINARY_NAME, "updater");
+        assert(!AllowControlledUpdater(&package, &zip));
+        assert(hasLog(errors, "J706F: unsupported OTA package layout"));
+        assert(!hasLog(infos, "J706F: controlled update-binary ZIP allowed"));
+    }
+    return 0;
+}
+"""
+
+
+RESTORE_HARNESS = r"""
+#include <cassert>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
+
+static int mountCalls = 0;
+static bool mountResult = true;
+static bool createOnMount = false;
+static std::string createPath;
+static std::vector<std::string> errors;
+
+static void addLog(const char* fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    errors.push_back(buf);
+}
+#define LOGERR(...) addLog(__VA_ARGS__)
+
+static bool Mount_Current_Storage(bool display) {
+    assert(display);
+    ++mountCalls;
+    if (!mountResult) return false;
+    if (createOnMount && mkdir(createPath.c_str(), 0700) != 0) return false;
+    return true;
+}
+
+static bool RestoreGate(const std::string& Restore_Name) {
+""" + RESTORE_GATE_FUNCTION + r"""
+    return true;
+}
+
+static void resetGate(bool result, bool create, const std::string& path = "") {
+    mountCalls = 0;
+    mountResult = result;
+    createOnMount = create;
+    createPath = path;
+    errors.clear();
+}
+
+static bool hasUnavailable() {
+    return errors.size() == 1 &&
+           errors[0].find("J706F: restore folder unavailable") != std::string::npos;
+}
+
+int main(int argc, char** argv) {
+    assert(argc == 2);
+    const std::string base = argv[1];
+    const std::string existingDir = base + "/existing-dir";
+    const std::string existingFile = base + "/existing-file";
+    const std::string missingPath = base + "/missing";
+    const std::string createdPath = base + "/created";
+    assert(mkdir(existingDir.c_str(), 0700) == 0);
+    int fd = open(existingFile.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0600);
+    assert(fd >= 0);
+    assert(close(fd) == 0);
+
+    // Existing directory skips Mount_Current_Storage(true).
+    resetGate(true, false);
+    assert(RestoreGate(existingDir));
+    assert(mountCalls == 0 && errors.empty());
+
+    // Existing regular file triggers mount, then fails closed.
+    resetGate(true, false);
+    assert(!RestoreGate(existingFile));
+    assert(mountCalls == 1 && hasUnavailable());
+
+    // Missing path triggers mount and fails closed if still missing.
+    resetGate(true, false);
+    assert(!RestoreGate(missingPath));
+    assert(mountCalls == 1 && hasUnavailable());
+    struct stat missingSt = {};
+    assert(stat(missingPath.c_str(), &missingSt) != 0);
+
+    // Missing path succeeds when the fallback mount creates the directory.
+    resetGate(true, true, createdPath);
+    assert(RestoreGate(createdPath));
+    assert(mountCalls == 1 && errors.empty());
+    struct stat createdSt = {};
+    assert(stat(createdPath.c_str(), &createdSt) == 0 && S_ISDIR(createdSt.st_mode));
+
+    // Failed fallback mount remains closed.
+    resetGate(false, false);
+    assert(!RestoreGate(missingPath));
+    assert(mountCalls == 1);
+    return 0;
+}
+"""
+
+
+class Beta52PolicyTest(unittest.TestCase):
+    def _compile_run(self, source, extra=(), libs=(), args=()):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "beta52_test"
+            subprocess.run(
+                ["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                 *extra, "-x", "c++", "-", *libs, "-o", str(binary)],
+                input=source, text=True, check=True,
+            )
+            subprocess.run([str(binary), *args], check=True)
+
+    def test_enforce_protected_partitions_harness(self):
+        self.assertIn("J706F: cannot enforce read-only protection on %s",
+                      ENFORCE_FUNCTION)
+        self.assertIn('"J706F permanent protected partition count"', ENFORCE_FUNCTION)
+        self.assertIn('"J706F protected partition total"', ENFORCE_FUNCTION)
+        self._compile_run(ENFORCE_HARNESS)
+
+    def test_allow_controlled_updater_harness(self):
+        for marker in (
+            "J706F: controlled update-binary ZIP allowed",
+            "J706F: ZIP installation denied on unexpected device",
+            "J706F: OTA envelope verified, installation disabled",
+            "J706F: OTA device mismatch",
+            "J706F: unsupported OTA package layout",
+        ):
+            self.assertIn(marker, ALLOW_FUNCTIONS)
+        self._compile_run(
+            ALLOW_HARNESS,
+            extra=("-Wno-deprecated-declarations",),
+            libs=("-lcrypto",),
+        )
+
+    def test_restore_storage_gate_source_and_harness(self):
+        restore_added = patch_added_region(
+            "int TWPartitionManager::Run_Restore",
+            "int TWPartitionManager::Decrypt_Device",
+        )
+        self.assertIn(
+            "const bool restore_exists = stat(Restore_Name.c_str(), &restore_dir) == 0 &&",
+            restore_added,
+        )
+        self.assertIn("S_ISDIR(restore_dir.st_mode);", restore_added)
+        self.assertIn('LOGERR("J706F: restore folder unavailable\\n");', restore_added)
+        gate_at = restore_added.index("const bool restore_exists = stat(")
+        mount_at = restore_added.index("if (!Mount_Current_Storage(true))", gate_at)
+        second_stat_at = restore_added.index(
+            "stat(Restore_Name.c_str(), &restore_dir) != 0", mount_at)
+        unavailable_at = restore_added.index("J706F: restore folder unavailable")
+        self.assertLess(gate_at, mount_at)
+        self.assertLess(mount_at, second_stat_at)
+        self.assertLess(second_stat_at, unavailable_at)
+        self.assertIn(
+            "lstat((Restore_Name + \"/.j706f-incomplete\").c_str(), &pending) == 0 || errno != ENOENT",
+            restore_added,
+        )
+        self.assertIn('LOGERR("J706F: refusing interrupted backup set\\n");', restore_added)
+        self.assertIn("IOCTL_Get_Block_Size()", restore_added)
+        self.assertIn('LOGERR("J706F: raw restore size mismatch\\n");', restore_added)
+        self.assertIn("lstat((Full_Filename + \".sha2\").c_str(), &st)", restore_added)
+        self.assertIn('LOGERR("J706F: missing or invalid raw restore digest\\n");',
+                      restore_added)
+        self.assertIn("twrpDigestDriver::Check_Digest(Full_Filename)", restore_added)
+        self.assertLess(
+            restore_added.index(".j706f-incomplete"),
+            restore_added.index("J706F: raw restore size mismatch"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            self._compile_run(RESTORE_HARNESS, args=(tmp,))
+
+    def test_run_update_binary_patch_invariants(self):
+        updater = patch_reconstructed(
+            "static int Run_Update_Binary(const char *path",
+            "\n+namespace {",
+        )
+        denied_at = updater.index("if (ztype != UPDATE_BINARY_ZIP_TYPE)")
+        pre_log_at = updater.index("J706F: non-updater ZIP execution denied")
+        pre_check_at = updater.index("if (!EnforceProtectedPartitionsRo())")
+        pre_fail_log_at = updater.index(
+            "J706F: partition protection check failed before ZIP install")
+        pipe_at = updater.index("pipe(pipe_fd);")
+        self.assertLess(denied_at, pre_log_at)
+        self.assertLess(pre_log_at, pre_check_at)
+        self.assertLess(pre_check_at, pre_fail_log_at)
+        self.assertLess(pre_fail_log_at, pipe_at)
+
+        wait_at = updater.index("int waitrc = TWFunc::Wait_For_Child")
+        relock_at = updater.index(
+            "const bool relocked = EnforceProtectedPartitionsRo();", wait_at)
+        post_log_at = updater.index(
+            "J706F: partition protection check failed after ZIP install", relock_at)
+        waitrc_at = updater.index("if (waitrc != 0)", wait_at)
+        self.assertLess(wait_at, relock_at)
+        self.assertLess(relock_at, post_log_at)
+        self.assertLess(post_log_at, waitrc_at)
+        self.assertIn(
+            "const bool relocked = EnforceProtectedPartitionsRo();\n"
+            "\tif (!relocked) {\n"
+            "\t\tLOGERR(\"J706F: partition protection check failed after ZIP install\\n\");\n"
+            "\t\treturn INSTALL_ERROR;\n"
+            "\t}\n"
+            "\tif (waitrc != 0)",
+            updater,
+        )
+
+    def test_version_and_verifier_invariants(self):
+        board = (ROOT / "BoardConfig.mk").read_text()
+        self.assertIn("TW_DEVICE_VERSION := J706F-beta5-2", board)
+        self.assertNotIn("TW_DEVICE_VERSION := J706F-beta5-1", board)
+        verifier = (ROOT / "verify_source.py").read_text()
+        self.assertIn("default='beta5-2'", verifier)
+        choice_line = next(
+            line for line in verifier.splitlines()
+            if "parser.add_argument('--version'" in line
+        )
+        self.assertIn("'beta5-2'", choice_line)
+        self.assertIn(
+            'beta5 = int(args.version.rsplit("-", 1)[1]) if args.version.startswith("beta5-") else 0',
+            verifier,
+        )
+        lines = verifier.splitlines()
+        beta52_index = next(
+            i for i, line in enumerate(lines) if line.strip() == "if beta5 >= 2:"
+        )
+        block = []
+        for line in lines[beta52_index + 1:]:
+            if line.strip() and len(line) - len(line.lstrip()) <= 4:
+                break
+            block.append(line)
+        beta52_block = "\n".join(block)
+        for marker in (
+            "b'J706F: restore folder unavailable'",
+            "b'J706F: controlled update-binary ZIP allowed'",
+            "b'J706F: partition protection check failed before ZIP install'",
+            "b'J706F: partition protection check failed after ZIP install'",
+            "b'J706F: non-updater ZIP execution denied'",
+        ):
+            self.assertIn(marker, beta52_block)
+        beta51_blocks = []
+        for beta51_index, line in enumerate(lines):
+            if line.strip() != "if beta5 >= 1:":
+                continue
+            beta51_block = []
+            for body_line in lines[beta51_index + 1:]:
+                if body_line.strip() and len(body_line) - len(body_line.lstrip()) <= 4:
+                    break
+                beta51_block.append(body_line)
+            beta51_blocks.append("\n".join(beta51_block))
+        self.assertTrue(any(
+            "b'J706F: flashed verified image to '" in block and
+            "b'J706F: restored verified raw partition '" in block
+            for block in beta51_blocks
+        ))
 
 
 if __name__ == "__main__":
