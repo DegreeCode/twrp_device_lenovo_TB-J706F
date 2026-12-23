@@ -6,6 +6,9 @@ umask 077
 REFS=/tmp/j706f-fbe-refs
 LOCK_TYPE=/tmp/j706f-lock-type
 fail() { echo "J706F: $*" >&2; exit 1; }
+slot=$(getprop ro.boot.slot_suffix)
+case "$slot" in _a|_b) ;; *) fail 'unsupported slot' ;; esac
+vendor_name="vendor${slot}"
 
 bind_media_ro() {
     if [ ! -d /data/media/0 ]; then
@@ -62,6 +65,20 @@ lock_session() {
     return 0
 }
 
+load_profile() {
+    profile_env=$(j706f-profile --env /vendor) || fail 'unsupported vendor security profile'
+    eval "$profile_env"
+    case "${DATA_FS:-}" in
+        f2fs|ext4) ;;
+        *) fail 'unsupported data filesystem' ;;
+    esac
+    case "${DATA_MOUNT_OPTS:-}" in
+        ro,inlinecrypt,disable_roll_forward|ro,disable_roll_forward|ro,noload) ;;
+        *) fail 'unsupported data mount options' ;;
+    esac
+    test "${UNLOCK_SUPPORTED:-0}" = 1 || fail 'unsupported vendor security profile'
+}
+
 case "${1:-}" in
     lock)
         lock_session
@@ -106,11 +123,12 @@ test "$(blockdev --getro /dev/block/by-name/userdata)" = 1 || fail 'userdata is 
 trap lock_session EXIT
 if ! grep -q ' /vendor ' /proc/mounts; then
     mkdir -p /vendor
-    mount -t ext4 -o ro,noload /dev/block/mapper/vendor_a /vendor
+    mount -t ext4 -o ro,noload "/dev/block/mapper/${vendor_name}" /vendor
 fi
+load_profile
 sh /system/etc/j706f-security.sh start >/dev/null
 mkdir -p /data
-mount -t f2fs -o ro,inlinecrypt,disable_roll_forward /dev/block/by-name/userdata /data
+mount -t "$DATA_FS" -o "$DATA_MOUNT_OPTS" /dev/block/by-name/userdata /data
 
 rm -f "$REFS" "$LOCK_TYPE"
 de_out=$(j706f-decrypt --de)

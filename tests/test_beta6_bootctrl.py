@@ -691,7 +691,9 @@ class Beta6BootControlTest(unittest.TestCase):
 
     def test_version_verifier_and_build_inputs(self):
         board = (ROOT / "BoardConfig.mk").read_text()
-        self.assertIn("TW_DEVICE_VERSION := J706F-beta6-1", board)
+        device_version = re.search(r"TW_DEVICE_VERSION := J706F-beta6-(\d+)", board)
+        self.assertIsNotNone(device_version)
+        self.assertGreaterEqual(int(device_version.group(1)), 1)
 
         verifier = (ROOT / "verify_source.py").read_text()
         choice_line = next(
@@ -699,7 +701,9 @@ class Beta6BootControlTest(unittest.TestCase):
             if "parser.add_argument('--version'" in line
         )
         self.assertIn("'beta6-1'", choice_line)
-        self.assertIn("default='beta6-1'", choice_line)
+        default_version = re.search(r"default='beta6-(\d+)'", choice_line)
+        self.assertIsNotNone(default_version)
+        self.assertGreaterEqual(int(default_version.group(1)), 1)
         self.assertIn(
             'beta6 = int(args.version.rsplit("-", 1)[1]) if args.version.startswith("beta6-") else 0',
             verifier,

@@ -34,24 +34,40 @@ test "$(id -u)" = 0 || fail 'requires recovery root'
 test "$(getprop init.svc.recovery)" = running || fail 'recovery inactive'
 test -z "$(getprop ro.boot.j706f_lab)" || fail 'no vendor execution in the lab'
 test "$(getprop ro.product.vendor.device)" = J706F || fail 'device mismatch'
-test "$(getprop ro.boot.slot_suffix)" = _a || fail 'unsupported slot'
+slot=$(getprop ro.boot.slot_suffix)
+case "$slot" in _a|_b) ;; *) fail 'unsupported slot' ;; esac
+vendor_name="vendor${slot}"
 test "$(getprop hwservicemanager.ready)" = true || fail 'hwservicemanager unavailable'
 timeout 15 j706f-fbe --status >/dev/null || fail 'isolation check failed'
 for p in boot_a boot_b recovery_a recovery_b dtbo_a dtbo_b vbmeta_a vbmeta_b vbmeta_system_a vbmeta_system_b super metadata userdata misc persist \
     ssd keystore frp fpinfo lenovocust lenovoraw cdt ddr devinfo dip spunvm limits uefivarstore secdata modemst1 modemst2 fsg fsc; do
     test "$(blockdev --getro /dev/block/by-name/$p)" = 1 || fail "unprotected $p"
 done
-dev=$(readlink -f /dev/block/mapper/vendor_a)
+dev=$(readlink -f "/dev/block/mapper/${vendor_name}")
 test -b "$dev" && test "$(blockdev --getro "$dev")" = 1 || fail 'vendor block is writable'
-test "$(cat /sys/class/block/${dev##*/}/dm/name)" = vendor_a || fail 'unexpected mapping'
+test "$(cat /sys/class/block/${dev##*/}/dm/name)" = "$vendor_name" || fail 'unexpected mapping'
 mount=$(awk '$2=="/vendor" && $3=="ext4" && $4 ~ /^ro,/ {print $1}' /proc/mounts)
 test -n "$mount" && test "$(readlink -f "$mount")" = "$dev" || fail 'vendor is not mounted read-only'
 test -c /dev/qseecom || fail 'missing QSEECom driver'
 test -c /dev/ion || fail 'missing ION driver'
 test -c /dev/0:0:0:49476 || fail 'missing RPMB BSG node'
-grep -Fxq 'ro.vendor.build.version.incremental=TB-J706F_USR_S630601_2308281216_Q00067_ROW' /vendor/build.prop || fail 'unexpected ROW version'
-sha256sum -c /system/etc/j706f-row.sha256 >/dev/null || fail 'vendor service or library mismatch'
-echo 'J706F: verified read-only ROW security stack'
+profile_env=$(j706f-profile --env /vendor) || fail 'unsupported vendor security profile'
+eval "$profile_env"
+case "${PIN_MODE:-}" in
+    strict_sha256)
+        test -f "$PIN_FILE" || fail 'vendor service or library mismatch'
+        sha256sum -c "$PIN_FILE" >/dev/null || fail 'vendor service or library mismatch'
+        ;;
+    dynamic_elf_verified)
+        test "${UNLOCK_SUPPORTED:-0}" = 1 || fail 'unsupported vendor security profile'
+        ;;
+    *) fail 'unsupported vendor security profile' ;;
+esac
+if [ "$PROFILE_ID" = row_a11_s630601 ]; then
+    echo 'J706F: verified read-only ROW security stack'
+else
+    echo "J706F: verified read-only security stack ($PROFILE_ID)"
+fi
 test "$1" = start || exit 0
 trap stop_all EXIT
 ssd_bytes=$(blockdev --getsize64 /dev/block/by-name/ssd)

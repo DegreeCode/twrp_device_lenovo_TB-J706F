@@ -68,3 +68,13 @@ LOCAL_CPPFLAGS := -Wall -Wextra -Werror -std=c++17
 LOCAL_SHARED_LIBRARIES := android.hardware.gatekeeper@1.0 android.hardware.keymaster@4.0 \
     libhidlbase libutils libcutils libbase libcrypto libsqlite.recovery
 include $(BUILD_EXECUTABLE)
+
+include $(CLEAR_VARS)
+LOCAL_MODULE := j706f-profile
+LOCAL_MODULE_TAGS := optional
+LOCAL_MULTILIB := 64
+LOCAL_MODULE_PATH := $(TARGET_RECOVERY_ROOT_OUT)/system/bin
+LOCAL_SRC_FILES := ProfileTool.cpp
+LOCAL_CPPFLAGS := -Wall -Wextra -Werror -std=c++17
+LOCAL_C_INCLUDES := $(LOCAL_PATH)
+include $(BUILD_EXECUTABLE)

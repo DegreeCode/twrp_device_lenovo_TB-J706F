@@ -150,6 +150,10 @@ int main(int argc, char** argv) {
     const bool parsed = android::fscrypt::ParseOptionsForApiLevel(
         30, "aes-256-xts:aes-256-cts:v2", &policy) && policy.version == 2;
     printf("fscrypt_v2_parser=%s\n", parsed ? "ready" : "unavailable");
+    android::fscrypt::EncryptionOptions legacyPolicy;
+    const bool legacyParsed = android::fscrypt::ParseOptionsForApiLevel(
+        29, "aes-256-xts:aes-256-cts:v1", &legacyPolicy) && legacyPolicy.version == 1;
+    printf("fscrypt_v1_parser=%s\n", legacyParsed ? "ready" : "unavailable");
     printf("kernel_ext4_encryption=%s\n",
            !access("/sys/fs/ext4/features/encryption", F_OK) ? "present" : "unknown");
     printf("kernel_f2fs_encryption=%s\n",

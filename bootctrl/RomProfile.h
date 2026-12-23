@@ -1,0 +1,669 @@
+// Pure C++17 multi-firmware / ROM security profile detection for TB-J706F.
+// Standard POSIX/STL only so it can build on host and Android.
+#ifndef J706F_ROM_PROFILE_H
+#define J706F_ROM_PROFILE_H
+
+#include <algorithm>
+#include <cctype>
+#include <cerrno>
+#include <climits>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <dirent.h>
+#include <fcntl.h>
+#include <string>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#include <utility>
+#include <vector>
+
+struct RomProfileResult {
+    std::string profile_id = "unknown";
+    std::string pin_mode = "denied";
+    std::string pin_file;
+    std::string vendor_device;
+    std::string vendor_incremental;
+    std::string vendor_release;
+    std::string vendor_patchlevel;
+    std::string vendor_type;
+    int vendor_sdk = 0;
+    std::string hal_keymaster = "unknown";
+    std::string hal_gatekeeper = "unknown";
+    std::string fstab_source;
+    std::string data_fs = "unknown";
+    std::string data_mount_opts;
+    std::string fileencryption;
+    std::string metadata_encryption = "none";
+    bool elf_verified = false;
+    bool unlock_supported = false;
+    std::string reason;
+};
+
+namespace j706f_rom_profile_detail {
+
+inline std::string trim(const std::string& value) {
+    size_t begin = 0;
+    while (begin < value.size() &&
+           std::isspace(static_cast<unsigned char>(value[begin]))) {
+        ++begin;
+    }
+    size_t end = value.size();
+    while (end > begin &&
+           std::isspace(static_cast<unsigned char>(value[end - 1]))) {
+        --end;
+    }
+    return value.substr(begin, end - begin);
+}
+
+inline std::string toLower(std::string value) {
+    for (char& c : value) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return value;
+}
+
+inline bool startsWith(const std::string& value, const std::string& prefix) {
+    return value.size() >= prefix.size() &&
+           value.compare(0, prefix.size(), prefix) == 0;
+}
+
+inline bool containsCI(const std::string& value, const std::string& needle) {
+    return toLower(value).find(toLower(needle)) != std::string::npos;
+}
+
+inline bool readTextFile(const std::string& path, std::string& out) {
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat st {};
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return false;
+    }
+    out.clear();
+    char buf[4096];
+    for (;;) {
+        const ssize_t n = read(fd, buf, sizeof(buf));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return false;
+        }
+        if (n == 0) break;
+        out.append(buf, static_cast<size_t>(n));
+    }
+    close(fd);
+    return true;
+}
+
+using PropMap = std::vector<std::pair<std::string, std::string>>;
+
+inline PropMap parseProperties(const std::string& text) {
+    PropMap props;
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        size_t end = text.find('\n', pos);
+        if (end == std::string::npos) end = text.size();
+        std::string line = text.substr(pos, end - pos);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const std::string cleaned = trim(line);
+        if (!cleaned.empty() && cleaned[0] != '#') {
+            const size_t eq = cleaned.find('=');
+            if (eq != std::string::npos) {
+                const std::string key = trim(cleaned.substr(0, eq));
+                const std::string value = trim(cleaned.substr(eq + 1));
+                if (!key.empty()) props.emplace_back(key, value);
+            }
+        }
+        if (end == text.size()) break;
+        pos = end + 1;
+    }
+    return props;
+}
+
+inline std::string propValue(const PropMap& props, const std::string& key) {
+    std::string value;
+    for (const auto& item : props) {
+        if (item.first == key) value = item.second;
+    }
+    return value;
+}
+
+inline bool parseDecimalInt(const std::string& text, int& out) {
+    if (text.empty()) return false;
+    long value = 0;
+    for (char c : text) {
+        if (c < '0' || c > '9') return false;
+        value = value * 10 + (c - '0');
+        if (value > 1000000L) return false;
+    }
+    out = static_cast<int>(value);
+    return true;
+}
+
+inline std::vector<std::string> splitWhitespace(const std::string& line) {
+    std::vector<std::string> fields;
+    size_t pos = 0;
+    while (pos < line.size()) {
+        while (pos < line.size() &&
+               std::isspace(static_cast<unsigned char>(line[pos]))) {
+            ++pos;
+        }
+        if (pos >= line.size()) break;
+        size_t end = pos;
+        while (end < line.size() &&
+               !std::isspace(static_cast<unsigned char>(line[end]))) {
+            ++end;
+        }
+        fields.push_back(line.substr(pos, end - pos));
+        pos = end;
+    }
+    return fields;
+}
+
+inline std::vector<std::string> splitComma(const std::string& value) {
+    std::vector<std::string> tokens;
+    size_t pos = 0;
+    while (pos <= value.size()) {
+        size_t comma = value.find(',', pos);
+        if (comma == std::string::npos) comma = value.size();
+        tokens.push_back(trim(value.substr(pos, comma - pos)));
+        if (comma == value.size()) break;
+        pos = comma + 1;
+    }
+    return tokens;
+}
+
+inline void parseFstabData(const std::string& text, RomProfileResult& result,
+                           bool& foundData) {
+    foundData = false;
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        size_t end = text.find('\n', pos);
+        if (end == std::string::npos) end = text.size();
+        std::string line = text.substr(pos, end - pos);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const size_t hash = line.find('#');
+        if (hash != std::string::npos) line = line.substr(0, hash);
+        const auto fields = splitWhitespace(line);
+        if (fields.size() >= 4 && fields[1] == "/data") {
+            foundData = true;
+            bool inlinecrypt = false;
+            const std::string fs = fields[2];
+            const std::string filePrefix = "fileencryption=";
+            const std::string metaPrefix = "metadata_encryption=";
+            for (size_t i = 3; i < fields.size(); ++i) {
+                for (const std::string& token : splitComma(fields[i])) {
+                    if (token.empty()) continue;
+                    if (token == "inlinecrypt") {
+                        inlinecrypt = true;
+                    } else if (startsWith(token, filePrefix)) {
+                        result.fileencryption = token.substr(filePrefix.size());
+                    } else if (startsWith(token, metaPrefix)) {
+                        result.metadata_encryption = token.substr(metaPrefix.size());
+                    }
+                }
+            }
+            if (fs == "f2fs" || fs == "ext4") {
+                result.data_fs = fs;
+                if (fs == "f2fs") {
+                    result.data_mount_opts = inlinecrypt
+                        ? "ro,inlinecrypt,disable_roll_forward"
+                        : "ro,disable_roll_forward";
+                } else {
+                    result.data_mount_opts = "ro,noload";
+                }
+            } else {
+                result.data_fs = "unknown";
+                result.data_mount_opts.clear();
+            }
+            break;
+        }
+        if (end == text.size()) break;
+        pos = end + 1;
+    }
+}
+
+inline std::string stripXmlComments(const std::string& input) {
+    std::string out;
+    out.reserve(input.size());
+    size_t pos = 0;
+    while (pos < input.size()) {
+        if (pos + 4 <= input.size() && input.compare(pos, 4, "<!--") == 0) {
+            const size_t end = input.find("-->", pos + 4);
+            if (end == std::string::npos) break;
+            pos = end + 3;
+        } else {
+            out.push_back(input[pos]);
+            ++pos;
+        }
+    }
+    return out;
+}
+
+inline bool parseXmlAttr(const std::string& tag, const std::string& wanted,
+                         std::string& out) {
+    size_t i = 0;
+    while (i < tag.size() && !std::isspace(static_cast<unsigned char>(tag[i])) &&
+           tag[i] != '>') {
+        ++i;
+    }
+    while (i < tag.size()) {
+        while (i < tag.size() &&
+               std::isspace(static_cast<unsigned char>(tag[i]))) {
+            ++i;
+        }
+        if (i >= tag.size() || tag[i] == '>' || tag[i] == '/') break;
+        const size_t nameStart = i;
+        while (i < tag.size() &&
+               !std::isspace(static_cast<unsigned char>(tag[i])) &&
+               tag[i] != '=' && tag[i] != '>' && tag[i] != '/') {
+            ++i;
+        }
+        const std::string name = tag.substr(nameStart, i - nameStart);
+        while (i < tag.size() &&
+               std::isspace(static_cast<unsigned char>(tag[i]))) {
+            ++i;
+        }
+        if (i >= tag.size() || tag[i] != '=') continue;
+        ++i;
+        while (i < tag.size() &&
+               std::isspace(static_cast<unsigned char>(tag[i]))) {
+            ++i;
+        }
+        if (i >= tag.size()) break;
+        const char quote = tag[i];
+        if (quote != '"' && quote != '\'') continue;
+        ++i;
+        const size_t valueStart = i;
+        while (i < tag.size() && tag[i] != quote) ++i;
+        const std::string value = tag.substr(valueStart, i - valueStart);
+        if (name == wanted) {
+            out = value;
+            return true;
+        }
+        if (i < tag.size()) ++i;
+    }
+    return false;
+}
+
+inline std::vector<std::string> extractXmlTags(const std::string& xml,
+                                               const std::string& tag) {
+    std::vector<std::string> result;
+    const std::string openTag = "<" + tag;
+    const std::string closeTag = "</" + tag + ">";
+    size_t pos = 0;
+    while ((pos = xml.find(openTag, pos)) != std::string::npos) {
+        const size_t after = pos + openTag.size();
+        if (after < xml.size()) {
+            const unsigned char c = static_cast<unsigned char>(xml[after]);
+            if (!(xml[after] == '>' || std::isspace(c))) {
+                pos = after;
+                continue;
+            }
+        }
+        const size_t gt = xml.find('>', after);
+        if (gt == std::string::npos) break;
+        const size_t end = xml.find(closeTag, gt + 1);
+        if (end == std::string::npos) break;
+        result.push_back(trim(xml.substr(gt + 1, end - gt - 1)));
+        pos = end + closeTag.size();
+    }
+    return result;
+}
+
+inline void processHalBlock(const std::string& openTag, const std::string& block,
+                            bool& km40, bool& km41, bool& kmAidl,
+                            bool& gkAidl, bool& gk10) {
+    std::string format;
+    parseXmlAttr(openTag, "format", format);
+    format = toLower(trim(format));
+    const auto names = extractXmlTags(block, "name");
+    if (names.empty() || names[0].empty()) return;
+    const std::string& name = names[0];
+    const auto versions = extractXmlTags(block, "version");
+    if (name == "android.hardware.keymaster") {
+        if (format == "aidl") return;
+        for (const auto& version : versions) {
+            if (version == "4.1") km41 = true;
+            else if (version == "4.0") km40 = true;
+        }
+    } else if (name == "android.hardware.security.keymint") {
+        if (format == "aidl" || format.empty()) kmAidl = true;
+    } else if (name == "android.hardware.gatekeeper") {
+        if (format == "aidl") {
+            gkAidl = true;
+        } else if (format == "hidl" || format.empty()) {
+            for (const auto& version : versions) {
+                if (version == "1.0") gk10 = true;
+            }
+        }
+    }
+}
+
+inline void processVintfContent(const std::string& raw, bool& km40, bool& km41,
+                                bool& kmAidl, bool& gkAidl, bool& gk10) {
+    const std::string content = stripXmlComments(raw);
+    size_t pos = 0;
+    while (true) {
+        const size_t open = content.find("<hal", pos);
+        if (open == std::string::npos) break;
+        const size_t after = open + 4;
+        if (after >= content.size()) break;
+        const unsigned char c = static_cast<unsigned char>(content[after]);
+        if (!(content[after] == '>' || content[after] == '/' ||
+              std::isspace(c))) {
+            pos = after;
+            continue;
+        }
+        const size_t gt = content.find('>', after);
+        if (gt == std::string::npos) break;
+        const std::string openTag = content.substr(open, gt - open + 1);
+        size_t k = openTag.size() > 0 ? openTag.size() - 1 : 0;
+        while (k > 0 &&
+               std::isspace(static_cast<unsigned char>(openTag[k - 1]))) {
+            --k;
+        }
+        if (k > 0 && openTag[k - 1] == '/') {
+            pos = gt + 1;
+            continue;
+        }
+        const size_t close = content.find("</hal>", gt + 1);
+        if (close == std::string::npos) break;
+        processHalBlock(openTag, content.substr(gt + 1, close - gt - 1),
+                        km40, km41, kmAidl, gkAidl, gk10);
+        pos = close + 6;
+    }
+}
+
+}  // namespace j706f_rom_profile_detail
+
+inline bool verifyArm64ElfUnderRoot(const std::string& vendor_root,
+                                    const std::string& rel_path,
+                                    std::string* err = nullptr) {
+    using namespace j706f_rom_profile_detail;
+    auto fail = [err](const std::string& message) {
+        if (err) *err = message;
+        return false;
+    };
+    if (vendor_root.empty() || rel_path.empty()) {
+        return fail("empty path");
+    }
+    if (rel_path[0] == '/') return fail("absolute path rejected");
+    size_t pos = 0;
+    while (pos <= rel_path.size()) {
+        const size_t slash = rel_path.find('/', pos);
+        const std::string part = rel_path.substr(
+            pos, slash == std::string::npos ? std::string::npos : slash - pos);
+        if (part == "..") return fail("path traversal rejected");
+        if (slash == std::string::npos) break;
+        pos = slash + 1;
+    }
+    char rootBuffer[PATH_MAX];
+    if (!realpath(vendor_root.c_str(), rootBuffer)) {
+        return fail("vendor root resolution failed");
+    }
+    std::string root(rootBuffer);
+    while (root.size() > 1 && root.back() == '/') root.pop_back();
+    std::string candidate = vendor_root;
+    if (!candidate.empty() && candidate.back() != '/') candidate += '/';
+    candidate += rel_path;
+    struct stat lst {};
+    if (lstat(candidate.c_str(), &lst) != 0) {
+        return fail("missing file: " + rel_path);
+    }
+    if (!S_ISREG(lst.st_mode) && !S_ISLNK(lst.st_mode)) {
+        return fail("not a regular file: " + rel_path);
+    }
+    char resolved[PATH_MAX];
+    if (!realpath(candidate.c_str(), resolved)) {
+        return fail("unresolvable path: " + rel_path);
+    }
+    const std::string target(resolved);
+    bool inside = false;
+    if (root == "/") {
+        inside = target.size() > 1 && target[0] == '/';
+    } else {
+        inside = target.size() > root.size() + 1 &&
+                 target.compare(0, root.size(), root) == 0 &&
+                 target[root.size()] == '/';
+    }
+    if (!inside) return fail("path escapes vendor root: " + rel_path);
+    struct stat st {};
+    if (stat(target.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
+        return fail("not a regular file: " + rel_path);
+    }
+    if ((st.st_mode & S_IWOTH) != 0) {
+        return fail("world-writable file: " + rel_path);
+    }
+    const int fd = open(target.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return fail("cannot open file: " + rel_path);
+    unsigned char header[20];
+    ssize_t n = 0;
+    do {
+        n = read(fd, header, sizeof(header));
+    } while (n < 0 && errno == EINTR);
+    close(fd);
+    if (n != static_cast<ssize_t>(sizeof(header))) {
+        return fail("short ELF header: " + rel_path);
+    }
+    if (header[0] != 0x7f || header[1] != 'E' || header[2] != 'L' ||
+        header[3] != 'F') {
+        return fail("not an ELF file: " + rel_path);
+    }
+    if (header[4] != 2 || header[5] != 1) {
+        return fail("not a 64-bit little-endian ELF: " + rel_path);
+    }
+    const uint16_t machine = static_cast<uint16_t>(
+        static_cast<uint16_t>(header[18]) |
+        (static_cast<uint16_t>(header[19]) << 8));
+    if (machine != 0xb7) {
+        return fail("not an AArch64 ELF: " + rel_path);
+    }
+    return true;
+}
+
+inline RomProfileResult detectRomProfile(const std::string& vendor_root,
+                                         const std::string& etc_root = "/system/etc") {
+    using namespace j706f_rom_profile_detail;
+    RomProfileResult result;
+    std::string buildProp;
+    if (!readTextFile(vendor_root + "/build.prop", buildProp)) {
+        result.reason = "missing_build_prop";
+        return result;
+    }
+    const PropMap props = parseProperties(buildProp);
+    result.vendor_device = propValue(props, "ro.product.vendor.device");
+    result.vendor_incremental =
+        propValue(props, "ro.vendor.build.version.incremental");
+    result.vendor_release = propValue(props, "ro.vendor.build.version.release");
+    result.vendor_patchlevel =
+        propValue(props, "ro.vendor.build.security_patch");
+    if (result.vendor_patchlevel.empty()) {
+        result.vendor_patchlevel =
+            propValue(props, "ro.vendor.build.version.security_patch");
+    }
+    if (result.vendor_patchlevel.empty()) {
+        result.vendor_patchlevel =
+            propValue(props, "ro.build.version.security_patch");
+    }
+    result.vendor_type = propValue(props, "ro.vendor.build.type");
+    const std::string sdkText = propValue(props, "ro.vendor.build.version.sdk");
+    if (!parseDecimalInt(sdkText, result.vendor_sdk)) result.vendor_sdk = 0;
+    std::string fingerprint = propValue(props, "ro.vendor.build.fingerprint");
+    if (fingerprint.empty()) {
+        fingerprint = propValue(props, "ro.build.fingerprint");
+    }
+
+    if (result.vendor_device != "J706F") {
+        result.reason = "unexpected_vendor_device";
+        return result;
+    }
+    if (result.vendor_sdk < 30) {
+        result.reason = "unsupported_vendor_sdk";
+        return result;
+    }
+
+    if (result.vendor_sdk == 30 &&
+        result.vendor_incremental ==
+            "TB-J706F_USR_S630601_2308281216_Q00067_ROW") {
+        result.profile_id = "row_a11_s630601";
+        result.pin_mode = "strict_sha256";
+        result.pin_file = etc_root + "/j706f-row.sha256";
+    } else if (result.vendor_sdk >= 31 && result.vendor_sdk <= 32 &&
+               (startsWith(result.vendor_incremental, "TB-J706F") ||
+                result.vendor_release == "12" ||
+                containsCI(result.vendor_incremental, "zui") ||
+                containsCI(fingerprint, "zui"))) {
+        result.profile_id = "zui14_a12";
+        const std::string zuiPin = etc_root + "/j706f-zui14.sha256";
+        struct stat pinStat {};
+        if (stat(zuiPin.c_str(), &pinStat) == 0 && S_ISREG(pinStat.st_mode)) {
+            result.pin_mode = "strict_sha256";
+            result.pin_file = zuiPin;
+        } else {
+            result.pin_mode = "dynamic_elf_verified";
+            result.pin_file.clear();
+        }
+    } else {
+        result.profile_id = "custom_rom";
+        result.pin_mode = "dynamic_elf_verified";
+        result.pin_file.clear();
+    }
+
+    // Select the active UFS fstab strictly in order. Never inspect fstab.emmc.
+    const char* const fstabCandidates[] = {
+        "fstab.default", "fstab.qcom", "fstab.sm6150"};
+    std::string fstabText;
+    for (const char* name : fstabCandidates) {
+        if (readTextFile(vendor_root + "/etc/" + name, fstabText)) {
+            result.fstab_source = name;
+            break;
+        }
+    }
+    bool foundData = false;
+    if (!result.fstab_source.empty()) {
+        parseFstabData(fstabText, result, foundData);
+    }
+    if (!foundData || result.data_fs == "unknown") {
+        result.data_fs = "unknown";
+        result.data_mount_opts.clear();
+    }
+
+    // Parse VINTF manifests: manifest.xml plus manifest/*.xml.
+    bool km40 = false;
+    bool km41 = false;
+    bool kmAidl = false;
+    bool gkAidl = false;
+    bool gk10 = false;
+    std::string manifest;
+    if (readTextFile(vendor_root + "/etc/vintf/manifest.xml", manifest)) {
+        processVintfContent(manifest, km40, km41, kmAidl, gkAidl, gk10);
+    }
+    const std::string manifestDir = vendor_root + "/etc/vintf/manifest";
+    DIR* dir = opendir(manifestDir.c_str());
+    if (dir) {
+        std::vector<std::string> names;
+        errno = 0;
+        while (struct dirent* item = readdir(dir)) {
+            const std::string name(item->d_name);
+            if (name == "." || name == "..") continue;
+            if (name.size() < 4 ||
+                name.compare(name.size() - 4, 4, ".xml") != 0) {
+                continue;
+            }
+            names.push_back(name);
+        }
+        closedir(dir);
+        std::sort(names.begin(), names.end());
+        for (const std::string& name : names) {
+            std::string xml;
+            if (readTextFile(manifestDir + "/" + name, xml)) {
+                processVintfContent(xml, km40, km41, kmAidl, gkAidl, gk10);
+            }
+        }
+    }
+    if (kmAidl) {
+        result.hal_keymaster = "aidl_keymint";
+    } else if (km41) {
+        result.hal_keymaster = "hidl_4_1";
+    } else if (km40) {
+        result.hal_keymaster = "hidl_4_0";
+    } else {
+        result.hal_keymaster = "unknown";
+    }
+    if (gkAidl) {
+        result.hal_gatekeeper = "aidl_gatekeeper";
+    } else if (gk10) {
+        result.hal_gatekeeper = "hidl_1_0";
+    } else {
+        result.hal_gatekeeper = "unknown";
+    }
+
+    // Verify required ARM64 ELF binaries for the detected HAL stack.
+    std::vector<std::string> required;
+    const bool hidlKeymaster = result.hal_keymaster == "hidl_4_0" ||
+                               result.hal_keymaster == "hidl_4_1";
+    const bool hidlGatekeeper = result.hal_gatekeeper == "hidl_1_0";
+    if (hidlKeymaster || hidlGatekeeper) {
+        required.emplace_back("bin/qseecomd");
+        required.emplace_back(
+            "bin/hw/vendor.qti.hardware.qseecom@1.0-service");
+    }
+    if (result.hal_keymaster == "hidl_4_0") {
+        required.emplace_back(
+            "bin/hw/android.hardware.keymaster@4.0-service-qti");
+    } else if (result.hal_keymaster == "hidl_4_1") {
+        required.emplace_back(
+            "bin/hw/android.hardware.keymaster@4.1-service-qti");
+    }
+    if (result.hal_gatekeeper == "hidl_1_0") {
+        required.emplace_back(
+            "bin/hw/android.hardware.gatekeeper@1.0-service-qti");
+    }
+    bool allElfOkay = !required.empty();
+    for (const std::string& relPath : required) {
+        std::string elfError;
+        if (!verifyArm64ElfUnderRoot(vendor_root, relPath, &elfError)) {
+            allElfOkay = false;
+        }
+    }
+    result.elf_verified = allElfOkay;
+
+    // Fail-closed reason precedence for unsupported or unverified profiles.
+    if (result.hal_keymaster == "aidl_keymint") {
+        result.reason = "keymint_aidl_not_yet_supported";
+    } else if (result.hal_keymaster == "hidl_4_1") {
+        result.reason = "keymaster_4_1_not_yet_supported";
+    } else if (result.metadata_encryption != "none") {
+        result.reason = "metadata_encryption_not_yet_supported";
+    } else if ((result.data_fs != "f2fs" && result.data_fs != "ext4") ||
+               result.data_mount_opts.empty()) {
+        result.reason = "unsupported_data_fs";
+    } else if (!result.elf_verified) {
+        result.reason = "hal_elf_verification_failed";
+    } else if (result.hal_keymaster != "hidl_4_0") {
+        result.reason = "keymaster_hal_unknown";
+    } else if (result.hal_gatekeeper != "hidl_1_0") {
+        result.reason = "gatekeeper_hal_unknown";
+    }
+    result.unlock_supported =
+        result.profile_id != "unknown" && result.elf_verified &&
+        (result.data_fs == "f2fs" || result.data_fs == "ext4") &&
+        !result.data_mount_opts.empty() && result.metadata_encryption == "none" &&
+        result.hal_keymaster == "hidl_4_0" &&
+        result.hal_gatekeeper == "hidl_1_0";
+    if (!result.unlock_supported && result.reason.empty()) {
+        result.reason = "profile_rejected";
+    }
+    return result;
+}
+
+namespace j706f {
+using ::RomProfileResult;
+using ::detectRomProfile;
+using ::verifyArm64ElfUnderRoot;
+}  // namespace j706f
+
+#endif  // J706F_ROM_PROFILE_H
