@@ -44,3 +44,4 @@ PRODUCT_COPY_FILES += \
 PRODUCT_DEFAULT_PROPERTY_OVERRIDES += \
     ro.vendor.build.security_patch=2023-08-05
 PRODUCT_PACKAGES += j706f-stage j706f-decrypt
+PRODUCT_PACKAGES += j706f-bootctl

@@ -7,8 +7,9 @@ LOCAL_MULTILIB := 64
 LOCAL_MODULE_PATH := $(TARGET_RECOVERY_ROOT_OUT)/system/lib64/hw
 LOCAL_SRC_FILES := BootControl.cpp
 LOCAL_CPPFLAGS := -Wall -Wextra -Werror -std=c++17
+LOCAL_C_INCLUDES := external/boringssl/src/include
 LOCAL_SHARED_LIBRARIES := android.hardware.boot@1.0 android.hardware.boot@1.1 \
-    android.hardware.boot@1.2 libhidlbase libutils liblog libz liblp libbase
+    android.hardware.boot@1.2 libhidlbase libutils liblog libz liblp libbase libcrypto
 include $(BUILD_SHARED_LIBRARY)
 
 # Read-only capability probe. No Android credential or key retrieval.
@@ -33,6 +34,17 @@ LOCAL_SRC_FILES := LabGatekeeper.cpp
 LOCAL_C_INCLUDES := hardware/interfaces/gatekeeper/1.0/software external/scrypt/lib/crypto
 LOCAL_SHARED_LIBRARIES := libgatekeeper libcrypto libbase liblog libcutils
 LOCAL_STATIC_LIBRARIES := libscrypt_static
+include $(BUILD_EXECUTABLE)
+
+include $(CLEAR_VARS)
+LOCAL_MODULE := j706f-bootctl
+LOCAL_MODULE_TAGS := optional
+LOCAL_MULTILIB := 64
+LOCAL_MODULE_PATH := $(TARGET_RECOVERY_ROOT_OUT)/system/bin
+LOCAL_SRC_FILES := BootCtlTool.cpp
+LOCAL_CPPFLAGS := -Wall -Wextra -Werror -std=c++17
+LOCAL_SHARED_LIBRARIES := android.hardware.boot@1.0 android.hardware.boot@1.1 \
+    android.hardware.boot@1.2 libhidlbase libutils liblog libz liblp libbase
 include $(BUILD_EXECUTABLE)
 
 include $(CLEAR_VARS)

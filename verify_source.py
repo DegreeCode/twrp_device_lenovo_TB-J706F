@@ -225,6 +225,9 @@ def check(args, tmp):
     beta3 = int(args.version.rsplit("-", 1)[1]) if args.version.startswith("beta3-") else 0
     beta4 = int(args.version.rsplit("-", 1)[1]) if args.version.startswith("beta4-") else 0
     beta5 = int(args.version.rsplit("-", 1)[1]) if args.version.startswith("beta5-") else 0
+    beta6 = int(args.version.rsplit("-", 1)[1]) if args.version.startswith("beta6-") else 0
+    if beta6 >= 1:
+        beta5 = 2
     if beta5 >= 1:
         beta4 = 4
     if beta4:
@@ -379,6 +382,12 @@ def check(args, tmp):
                 'missing post-install partition protection')
         require(b'J706F: non-updater ZIP execution denied' in recovery,
                 'missing updater ZIP execution gate')
+    if beta6 >= 1:
+        tools += ("j706f-bootctl",)
+        hal = files[BOOT_HAL]
+        require(b'J706F: target slot not populated' in hal and
+                b'J706F: switched active slot to ' in hal,
+                'missing controlled Qualcomm slot switch')
     check_dependencies(files, tmp / 'elf', tools, extra_paths)
     props = files['prop.default']
     require(b'ro.product.vendor.device=J706F\n' in props, 'device')
@@ -403,7 +412,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5', 'beta1-6', 'beta1-7', 'beta1-8', 'beta1-9', 'beta1-10', 'beta1-11', 'beta2-1', 'beta2-2', 'beta2-3', 'beta2-4', 'beta2-5', 'beta2-6', 'beta2-7', 'beta2-8', 'beta2-9', 'beta2-10', 'beta3-1', 'beta3-2', 'beta3-3', 'beta3-4', 'beta3-5', 'beta3-6', 'beta3-7', 'beta3-8', 'beta3-9', 'beta3-10', 'beta3-11', 'beta3-13', 'beta3-14', 'beta4-1', 'beta4-2', 'beta4-3', 'beta4-4', 'beta5-1', 'beta5-2'], default='beta5-2')
+    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5', 'beta1-6', 'beta1-7', 'beta1-8', 'beta1-9', 'beta1-10', 'beta1-11', 'beta2-1', 'beta2-2', 'beta2-3', 'beta2-4', 'beta2-5', 'beta2-6', 'beta2-7', 'beta2-8', 'beta2-9', 'beta2-10', 'beta3-1', 'beta3-2', 'beta3-3', 'beta3-4', 'beta3-5', 'beta3-6', 'beta3-7', 'beta3-8', 'beta3-9', 'beta3-10', 'beta3-11', 'beta3-13', 'beta3-14', 'beta4-1', 'beta4-2', 'beta4-3', 'beta4-4', 'beta5-1', 'beta5-2', 'beta6-1'], default='beta6-1')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:

@@ -1204,10 +1204,13 @@ class Beta52PolicyTest(unittest.TestCase):
 
     def test_version_and_verifier_invariants(self):
         board = (ROOT / "BoardConfig.mk").read_text()
-        self.assertIn("TW_DEVICE_VERSION := J706F-beta5-2", board)
+        self.assertRegex(
+            board,
+            r"TW_DEVICE_VERSION := J706F-(?:beta5-2|beta6-[0-9]+)\n",
+        )
         self.assertNotIn("TW_DEVICE_VERSION := J706F-beta5-1", board)
         verifier = (ROOT / "verify_source.py").read_text()
-        self.assertIn("default='beta5-2'", verifier)
+        self.assertRegex(verifier, r"default='(?:beta5-2|beta6-[0-9]+)'")
         choice_line = next(
             line for line in verifier.splitlines()
             if "parser.add_argument('--version'" in line
