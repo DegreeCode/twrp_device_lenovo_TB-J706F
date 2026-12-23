@@ -1,6 +1,8 @@
 // Strictly read-only FBE key unwrap and keyring installer for Lenovo TB-J706F.
 // Requires userdata BLKROSET=1, /data mounted read-only, and active ROW TEE HALs.
 // Never writes to /data, /metadata, or any block device.
+#include "SyntheticPassword.h"
+
 #include <android-base/file.h>
 #include <android-base/unique_fd.h>
 #include <android/hardware/gatekeeper/1.0/IGatekeeper.h>
@@ -11,6 +13,7 @@
 #include <linux/fscrypt.h>
 #include <openssl/crypto.h>
 #include <openssl/sha.h>
+#include <sqlite3.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -29,11 +32,14 @@ namespace {
 
 using android::sp;
 using android::base::unique_fd;
-using android::hardware::hidl_vec;
 using android::hardware::hidl_string;
+using android::hardware::hidl_vec;
+using android::hardware::gatekeeper::V1_0::GatekeeperResponse;
+using android::hardware::gatekeeper::V1_0::GatekeeperStatusCode;
 using android::hardware::gatekeeper::V1_0::IGatekeeper;
 using android::hardware::keymaster::V4_0::BlockMode;
 using android::hardware::keymaster::V4_0::ErrorCode;
+using android::hardware::keymaster::V4_0::HardwareAuthenticatorType;
 using android::hardware::keymaster::V4_0::HardwareAuthToken;
 using android::hardware::keymaster::V4_0::IKeymasterDevice;
 using android::hardware::keymaster::V4_0::KeyFormat;
@@ -47,13 +53,6 @@ using android::hardware::keymaster::V4_0::VerificationToken;
 constexpr size_t kGcmNonceBytes = 12;
 constexpr size_t kGcmMacBytes = 16;
 constexpr char kHashPrefixSecdiscardable[] = "Android secdiscardable SHA512";
-
-struct SecretVec {
-    std::vector<uint8_t> data;
-    ~SecretVec() {
-        if (!data.empty()) OPENSSL_cleanse(data.data(), data.size());
-    }
-};
 
 struct ModeInfo {
     int version = 0;
@@ -95,20 +94,20 @@ static bool checkSafeReadOnlyData() {
     return true;
 }
 
-static sp<IKeymasterDevice> getHardwareKeymaster() {
+static bool getHardwareServices(sp<IKeymasterDevice>& kmOut, sp<IGatekeeper>& gkOut) {
     for (const char* svc : {"init.svc.j706f-keymaster", "init.svc.j706f-gatekeeper"}) {
         char state[PROPERTY_VALUE_MAX]{};
         property_get(svc, state, "");
-        if (strcmp(state, "running") != 0) return nullptr;
+        if (strcmp(state, "running") != 0) return false;
     }
-    auto gate = IGatekeeper::tryGetService("default");
-    auto km = IKeymasterDevice::tryGetService("default");
-    if (!gate || !km || !gate->ping().isOk()) return nullptr;
+    gkOut = IGatekeeper::tryGetService("default");
+    kmOut = IKeymasterDevice::tryGetService("default");
+    if (!gkOut || !kmOut || !gkOut->ping().isOk()) return false;
     bool hw = false;
-    auto rc = km->getHardwareInfo([&](SecurityLevel level, const hidl_string&, const hidl_string&) {
+    auto rc = kmOut->getHardwareInfo([&](SecurityLevel level, const hidl_string&, const hidl_string&) {
         hw = (level == SecurityLevel::TRUSTED_ENVIRONMENT || level == SecurityLevel::STRONGBOX);
     });
-    return (rc.isOk() && hw) ? km : nullptr;
+    return rc.isOk() && hw;
 }
 
 static bool parseMode(ModeInfo& out) {
@@ -125,18 +124,6 @@ static bool parseMode(ModeInfo& out) {
         return false;
     }
     return true;
-}
-
-static std::vector<uint8_t> hashSecdiscardable(const std::string& bytes) {
-    std::vector<uint8_t> prefix(SHA512_CBLOCK, 0);
-    memcpy(prefix.data(), kHashPrefixSecdiscardable, strlen(kHashPrefixSecdiscardable));
-    SHA512_CTX ctx;
-    SHA512_Init(&ctx);
-    SHA512_Update(&ctx, prefix.data(), prefix.size());
-    SHA512_Update(&ctx, bytes.data(), bytes.size());
-    std::vector<uint8_t> digest(SHA512_DIGEST_LENGTH);
-    SHA512_Final(digest.data(), &ctx);
-    return digest;
 }
 
 static KeyParameter makeBlockMode(BlockMode m) {
@@ -181,10 +168,102 @@ static bool upgradeKeyInRam(const sp<IKeymasterDevice>& km,
     return rc.isOk() && err == ErrorCode::OK && upgraded.size() > 0;
 }
 
+static bool keymasterAesGcmDecrypt(const sp<IKeymasterDevice>& km,
+                                   const hidl_vec<uint8_t>& keyBlob,
+                                   const std::vector<uint8_t>& appId,
+                                   const uint8_t* nonce,
+                                   const uint8_t* bodyAndMac,
+                                   size_t bodyAndMacLen,
+                                   const HardwareAuthToken& authToken,
+                                   j706f::SecretBuf& plaintextOut) {
+    std::vector<KeyParameter> params = {
+        makeBlockMode(BlockMode::GCM),
+        makePadding(PaddingMode::NONE),
+        makeUint(Tag::MAC_LENGTH, kGcmMacBytes * 8),
+        makeBytes(Tag::NONCE, nonce, kGcmNonceBytes),
+    };
+    if (!appId.empty()) {
+        params.push_back(makeBytes(Tag::APPLICATION_ID, appId.data(), appId.size()));
+    }
+
+    VerificationToken emptyVerify{};
+    ErrorCode err = ErrorCode::UNKNOWN_ERROR;
+    uint64_t opHandle = 0;
+
+    auto doBegin = [&](const hidl_vec<uint8_t>& blob) {
+        err = ErrorCode::UNKNOWN_ERROR;
+        opHandle = 0;
+        auto rc = km->begin(KeyPurpose::DECRYPT, blob, params, authToken,
+                            [&](ErrorCode e, const hidl_vec<KeyParameter>&, uint64_t h) {
+                                err = e;
+                                opHandle = h;
+                            });
+        return rc.isOk();
+    };
+
+    if (!doBegin(keyBlob)) return false;
+    if (err == ErrorCode::KEY_REQUIRES_UPGRADE) {
+        hidl_vec<uint8_t> upgraded;
+        if (!upgradeKeyInRam(km, keyBlob, appId, upgraded) || !doBegin(upgraded)) {
+            fprintf(stderr, "J706F: RAM key upgrade failed (%d)\n", static_cast<int>(err));
+            return false;
+        }
+    }
+    if (err != ErrorCode::OK) {
+        fprintf(stderr, "J706F: keymaster begin failed (%d)\n", static_cast<int>(err));
+        return false;
+    }
+
+    const uint8_t* ptr = bodyAndMac;
+    size_t remaining = bodyAndMacLen;
+    plaintextOut.bytes.clear();
+
+    while (remaining > 0) {
+        hidl_vec<uint8_t> chunk;
+        chunk.setToExternal(const_cast<uint8_t*>(ptr), remaining);
+        uint32_t consumed = 0;
+        ErrorCode uerr = ErrorCode::UNKNOWN_ERROR;
+        auto rc = km->update(opHandle, {}, chunk, authToken, emptyVerify,
+                             [&](ErrorCode e, uint32_t c, const hidl_vec<KeyParameter>&,
+                                 const hidl_vec<uint8_t>& out) {
+                                 uerr = e;
+                                 consumed = c;
+                                 if (e == ErrorCode::OK && out.size() > 0) {
+                                     plaintextOut.bytes.insert(plaintextOut.bytes.end(),
+                                                               out.begin(), out.end());
+                                 }
+                             });
+        if (!rc.isOk() || uerr != ErrorCode::OK || consumed == 0 || consumed > remaining) {
+            km->abort(opHandle);
+            fprintf(stderr, "J706F: keymaster update failed (%d)\n", static_cast<int>(uerr));
+            return false;
+        }
+        ptr += consumed;
+        remaining -= consumed;
+    }
+
+    ErrorCode ferr = ErrorCode::UNKNOWN_ERROR;
+    auto frc = km->finish(opHandle, {}, {}, {}, authToken, emptyVerify,
+                          [&](ErrorCode e, const hidl_vec<KeyParameter>&,
+                              const hidl_vec<uint8_t>& out) {
+                              ferr = e;
+                              if (e == ErrorCode::OK && out.size() > 0) {
+                                  plaintextOut.bytes.insert(plaintextOut.bytes.end(),
+                                                            out.begin(), out.end());
+                              }
+                          });
+    if (!frc.isOk() || ferr != ErrorCode::OK || plaintextOut.bytes.empty()) {
+        fprintf(stderr, "J706F: keymaster finish failed (%d)\n", static_cast<int>(ferr));
+        return false;
+    }
+    return true;
+}
+
 static bool decryptKeyDir(const sp<IKeymasterDevice>& km,
                           const std::string& dir,
-                          const std::string& secret,
-                          SecretVec& plaintextOut) {
+                          const uint8_t* secret,
+                          size_t secretLen,
+                          j706f::SecretBuf& plaintextOut) {
     std::string version, blobStr, cipherStr;
     if (!android::base::ReadFileToString(dir + "/version", &version) || version != "1") {
         fprintf(stderr, "J706F: invalid version in %s\n", dir.c_str());
@@ -197,105 +276,32 @@ static bool decryptKeyDir(const sp<IKeymasterDevice>& km,
         return false;
     }
 
-    std::vector<uint8_t> appId;
+    j706f::SecretBuf appId;
     std::string secdis;
     if (android::base::ReadFileToString(dir + "/secdiscardable", &secdis)) {
-        appId = hashSecdiscardable(secdis);
+        appId.bytes = j706f::personalizedHash512(
+            kHashPrefixSecdiscardable,
+            reinterpret_cast<const uint8_t*>(secdis.data()), secdis.size());
     }
-    appId.insert(appId.end(), secret.begin(), secret.end());
+    if (secret && secretLen > 0) {
+        appId.bytes.insert(appId.bytes.end(), secret, secret + secretLen);
+    }
 
     hidl_vec<uint8_t> keyBlob(blobStr.size());
     memcpy(keyBlob.data(), blobStr.data(), blobStr.size());
-
-    std::vector<KeyParameter> params = {
-        makeBlockMode(BlockMode::GCM),
-        makePadding(PaddingMode::NONE),
-        makeUint(Tag::MAC_LENGTH, kGcmMacBytes * 8),
-        makeBytes(Tag::NONCE, reinterpret_cast<const uint8_t*>(cipherStr.data()), kGcmNonceBytes),
-        makeBytes(Tag::APPLICATION_ID, appId.data(), appId.size()),
-    };
-
     HardwareAuthToken emptyAuth{};
-    VerificationToken emptyVerify{};
-    ErrorCode err = ErrorCode::UNKNOWN_ERROR;
-    uint64_t opHandle = 0;
-
-    auto doBegin = [&](const hidl_vec<uint8_t>& blob) {
-        err = ErrorCode::UNKNOWN_ERROR;
-        opHandle = 0;
-        auto rc = km->begin(KeyPurpose::DECRYPT, blob, params, emptyAuth,
-                            [&](ErrorCode e, const hidl_vec<KeyParameter>&, uint64_t h) {
-                                err = e;
-                                opHandle = h;
-                            });
-        return rc.isOk();
-    };
-
-    if (!doBegin(keyBlob)) return false;
-    if (err == ErrorCode::KEY_REQUIRES_UPGRADE) {
-        fprintf(stderr, "J706F: upgrading keymaster blob in RAM for %s\n", dir.c_str());
-        hidl_vec<uint8_t> upgraded;
-        if (!upgradeKeyInRam(km, keyBlob, appId, upgraded) || !doBegin(upgraded)) {
-            fprintf(stderr, "J706F: RAM key upgrade failed (%d)\n", static_cast<int>(err));
-            return false;
-        }
-    }
-    if (err != ErrorCode::OK) {
-        fprintf(stderr, "J706F: keymaster begin failed (%d) for %s\n",
-                static_cast<int>(err), dir.c_str());
-        return false;
-    }
-
-    const uint8_t* bodyPtr = reinterpret_cast<const uint8_t*>(cipherStr.data() + kGcmNonceBytes);
-    size_t remaining = cipherStr.size() - kGcmNonceBytes;
-    plaintextOut.data.clear();
-
-    while (remaining > 0) {
-        hidl_vec<uint8_t> chunk;
-        chunk.setToExternal(const_cast<uint8_t*>(bodyPtr), remaining);
-        uint32_t consumed = 0;
-        ErrorCode uerr = ErrorCode::UNKNOWN_ERROR;
-        auto rc = km->update(opHandle, {}, chunk, emptyAuth, emptyVerify,
-                             [&](ErrorCode e, uint32_t c, const hidl_vec<KeyParameter>&,
-                                 const hidl_vec<uint8_t>& out) {
-                                 uerr = e;
-                                 consumed = c;
-                                 if (e == ErrorCode::OK && out.size() > 0) {
-                                     plaintextOut.data.insert(plaintextOut.data.end(),
-                                                              out.begin(), out.end());
-                                 }
-                             });
-        if (!rc.isOk() || uerr != ErrorCode::OK || consumed == 0 || consumed > remaining) {
-            km->abort(opHandle);
-            fprintf(stderr, "J706F: keymaster update failed (%d)\n", static_cast<int>(uerr));
-            return false;
-        }
-        bodyPtr += consumed;
-        remaining -= consumed;
-    }
-
-    ErrorCode ferr = ErrorCode::UNKNOWN_ERROR;
-    auto frc = km->finish(opHandle, {}, {}, {}, emptyAuth, emptyVerify,
-                          [&](ErrorCode e, const hidl_vec<KeyParameter>&,
-                              const hidl_vec<uint8_t>& out) {
-                              ferr = e;
-                              if (e == ErrorCode::OK && out.size() > 0) {
-                                  plaintextOut.data.insert(plaintextOut.data.end(),
-                                                           out.begin(), out.end());
-                              }
-                          });
-    if (!frc.isOk() || ferr != ErrorCode::OK || plaintextOut.data.empty()) {
-        fprintf(stderr, "J706F: keymaster finish failed (%d)\n", static_cast<int>(ferr));
-        return false;
-    }
-    return true;
+    return keymasterAesGcmDecrypt(
+        km, keyBlob, appId.bytes,
+        reinterpret_cast<const uint8_t*>(cipherStr.data()),
+        reinterpret_cast<const uint8_t*>(cipherStr.data() + kGcmNonceBytes),
+        cipherStr.size() - kGcmNonceBytes, emptyAuth, plaintextOut);
 }
 
 static bool exportWrapped(const sp<IKeymasterDevice>& km,
-                          const SecretVec& kmWrappedBlob,
-                          SecretVec& ephemeralOut) {
-    hidl_vec<uint8_t> blob(kmWrappedBlob.data.size());
-    memcpy(blob.data(), kmWrappedBlob.data.data(), kmWrappedBlob.data.size());
+                          const j706f::SecretBuf& kmWrappedBlob,
+                          j706f::SecretBuf& ephemeralOut) {
+    hidl_vec<uint8_t> blob(kmWrappedBlob.bytes.size());
+    memcpy(blob.data(), kmWrappedBlob.bytes.data(), kmWrappedBlob.bytes.size());
 
     ErrorCode err = ErrorCode::UNKNOWN_ERROR;
     auto doExport = [&](const hidl_vec<uint8_t>& b) {
@@ -304,7 +310,7 @@ static bool exportWrapped(const sp<IKeymasterDevice>& km,
                                 [&](ErrorCode e, const hidl_vec<uint8_t>& out) {
                                     err = e;
                                     if (e == ErrorCode::OK) {
-                                        ephemeralOut.data.assign(out.begin(), out.end());
+                                        ephemeralOut.bytes.assign(out.begin(), out.end());
                                     }
                                 });
         return rc.isOk();
@@ -317,7 +323,7 @@ static bool exportWrapped(const sp<IKeymasterDevice>& km,
             return false;
         }
     }
-    if (err != ErrorCode::OK || ephemeralOut.data.empty()) {
+    if (err != ErrorCode::OK || ephemeralOut.bytes.empty()) {
         fprintf(stderr, "J706F: exportKey failed (%d)\n", static_cast<int>(err));
         return false;
     }
@@ -352,9 +358,9 @@ static bool installFscryptKey(const ModeInfo& mode,
     unique_fd fd(open("/data", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     if (!fd.ok()) return false;
 
-    SecretVec buf;
-    buf.data.assign(sizeof(fscrypt_add_key_arg) + key.size(), 0);
-    auto* arg = reinterpret_cast<fscrypt_add_key_arg*>(buf.data.data());
+    j706f::SecretBuf buf;
+    buf.bytes.assign(sizeof(fscrypt_add_key_arg) + key.size(), 0);
+    auto* arg = reinterpret_cast<fscrypt_add_key_arg*>(buf.bytes.data());
     if (mode.wrapped) arg->__flags |= __FSCRYPT_ADD_KEY_FLAG_HW_WRAPPED;
     arg->raw_size = key.size();
     memcpy(arg->raw, key.data(), key.size());
@@ -384,20 +390,21 @@ static bool unlockKeyDir(const sp<IKeymasterDevice>& km,
                          const ModeInfo& mode,
                          const std::string& label,
                          const std::string& dir,
-                         const std::string& secret,
+                         const uint8_t* secret,
+                         size_t secretLen,
                          const char* expectedRefPath = nullptr) {
-    SecretVec rawOrWrapped;
-    if (!decryptKeyDir(km, dir, secret, rawOrWrapped)) return false;
+    j706f::SecretBuf rawOrWrapped;
+    if (!decryptKeyDir(km, dir, secret, secretLen, rawOrWrapped)) return false;
 
-    SecretVec finalKey;
+    j706f::SecretBuf finalKey;
     if (mode.wrapped) {
         if (!exportWrapped(km, rawOrWrapped, finalKey)) return false;
     } else {
-        finalKey.data = rawOrWrapped.data;
+        finalKey.bytes = rawOrWrapped.bytes;
     }
 
     std::vector<uint8_t> ref;
-    if (!installFscryptKey(mode, finalKey.data, ref)) return false;
+    if (!installFscryptKey(mode, finalKey.bytes, ref)) return false;
 
     if (expectedRefPath) {
         std::string expected;
@@ -409,7 +416,7 @@ static bool unlockKeyDir(const sp<IKeymasterDevice>& km,
         }
     }
     printf("unlocked %s ref=%s key_bytes=%zu\n",
-           label.c_str(), toHex(ref.data(), ref.size()).c_str(), finalKey.data.size());
+           label.c_str(), toHex(ref.data(), ref.size()).c_str(), finalKey.bytes.size());
     return true;
 }
 
@@ -442,25 +449,210 @@ static bool evictKeyHex(const std::string& hex) {
     return true;
 }
 
-static void inspectSpblobSummary() {
-    DIR* dir = opendir("/data/system_de/0/spblob");
-    if (!dir) {
-        printf("spblob_dir=unavailable\n");
-        return;
+static std::string readSpHandleFromDb() {
+    sqlite3* db = nullptr;
+    if (sqlite3_open_v2("/data/system/locksettings.db", &db,
+                        SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nullptr) != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        return "";
     }
-    printf("spblob_dir=readable\n");
+    sqlite3_stmt* stmt = nullptr;
+    const char* sql = "SELECT value FROM locksettings WHERE name = 'sp-handle' AND user = 0";
+    std::string hex;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            const uint64_t val = static_cast<uint64_t>(sqlite3_column_int64(stmt, 0));
+            if (val != 0) {
+                char buf[32];
+                snprintf(buf, sizeof(buf), "%llx", static_cast<unsigned long long>(val));
+                hex = buf;
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+    sqlite3_close(db);
+    return hex;
+}
+
+static bool readSpblobFile(const std::string& handleHex, const char* suffix, std::string& out) {
+    const std::string base = "/data/system_de/0/spblob/";
+    std::string padded = handleHex;
+    while (padded.size() < 16) padded.insert(padded.begin(), '0');
+    for (const std::string& candidate : {base + padded + suffix, base + handleHex + suffix}) {
+        if (android::base::ReadFileToString(candidate, &out)) return true;
+    }
+    return false;
+}
+
+static std::string findActiveHandle() {
+    std::string h = readSpHandleFromDb();
+    if (!h.empty()) return h;
+    DIR* dir = opendir("/data/system_de/0/spblob");
+    if (!dir) return "";
+    std::vector<std::string> found;
     while (auto* ent = readdir(dir)) {
-        if (ent->d_name[0] == '.') continue;
-        printf("spblob_entry=%s\n", ent->d_name);
+        std::string name(ent->d_name);
+        if (name.size() > 7 && name.substr(name.size() - 7) == ".spblob") {
+            found.push_back(name.substr(0, name.size() - 7));
+        }
     }
     closedir(dir);
+    return found.size() == 1 ? found[0] : "";
+}
+
+static void reportLockType() {
+    const std::string handle = findActiveHandle();
+    if (handle.empty()) {
+        puts("lock_type=none");
+        return;
+    }
+    std::string pwdRaw;
+    j706f::PasswordData pwd;
+    if (!readSpblobFile(handle, ".pwd", pwdRaw) || !j706f::parsePasswordData(pwdRaw, pwd)) {
+        puts("lock_type=none");
+        return;
+    }
+    printf("lock_type=%s\n", j706f::lockTypeName(pwd.passwordType));
+}
+
+static bool readStdinCredential(std::string& out) {
+    char buf[512]{};
+    if (!fgets(buf, sizeof(buf), stdin)) return false;
+    size_t len = strlen(buf);
+    while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) buf[--len] = '\0';
+    out.assign(buf, len);
+    OPENSSL_cleanse(buf, sizeof(buf));
+    return !out.empty();
+}
+
+static bool unlockCeWithCredential(const sp<IKeymasterDevice>& km,
+                                   const sp<IGatekeeper>& gk,
+                                   const ModeInfo& mode,
+                                   const std::string& credential) {
+    const std::string handle = findActiveHandle();
+    if (handle.empty()) {
+        fprintf(stderr, "J706F: no synthetic password handle found\n");
+        return false;
+    }
+    std::string pwdRaw, secdisRaw, spblobRaw;
+    j706f::PasswordData pwd;
+    j706f::SpblobEnvelope env;
+    if (!readSpblobFile(handle, ".pwd", pwdRaw) || !j706f::parsePasswordData(pwdRaw, pwd) ||
+        !readSpblobFile(handle, ".secdis", secdisRaw) ||
+        !readSpblobFile(handle, ".spblob", spblobRaw) || !j706f::parseSpblobEnvelope(spblobRaw, env)) {
+        fprintf(stderr, "J706F: incomplete or unsupported spblob set\n");
+        return false;
+    }
+    if (pwd.handle.empty()) {
+        fprintf(stderr, "J706F: missing gatekeeper password handle\n");
+        return false;
+    }
+
+    j706f::SecretBuf pwToken;
+    if (!j706f::derivePasswordToken(pwd, credential, pwToken)) {
+        fprintf(stderr, "J706F: scrypt derivation failed\n");
+        return false;
+    }
+
+    j706f::SecretBuf gkToken;
+    gkToken.bytes = j706f::personalizedHash512("user-gatekeeper-auth",
+                                               pwToken.bytes.data(), pwToken.bytes.size());
+
+    hidl_vec<uint8_t> enrolledHandle(pwd.handle.size());
+    memcpy(enrolledHandle.data(), pwd.handle.data(), pwd.handle.size());
+    hidl_vec<uint8_t> providedPwd(gkToken.bytes.size());
+    memcpy(providedPwd.data(), gkToken.bytes.data(), gkToken.bytes.size());
+
+    GatekeeperStatusCode gkStatus = GatekeeperStatusCode::ERROR_GENERAL_FAILURE;
+    uint32_t retryTimeout = 0;
+    j706f::SecretBuf authTokenRaw;
+    auto gkRc = gk->verify(100000u /* fakeUid(0) */, 0 /* challenge */, enrolledHandle, providedPwd,
+                           [&](const GatekeeperResponse& rsp) {
+                               gkStatus = rsp.code;
+                               retryTimeout = rsp.timeout;
+                               if (rsp.code == GatekeeperStatusCode::STATUS_OK ||
+                                   rsp.code == GatekeeperStatusCode::STATUS_REENROLL) {
+                                   authTokenRaw.bytes.assign(rsp.data.begin(), rsp.data.end());
+                               }
+                           });
+    if (!gkRc.isOk() ||
+        (gkStatus != GatekeeperStatusCode::STATUS_OK && gkStatus != GatekeeperStatusCode::STATUS_REENROLL)) {
+        fprintf(stderr, "J706F: gatekeeper rejected credential (code=%d timeout_ms=%u)\n",
+                static_cast<int>(gkStatus), retryTimeout);
+        return false;
+    }
+
+    j706f::ParsedAuthToken parsedToken;
+    if (!j706f::parseGatekeeperAuthToken(authTokenRaw.bytes.data(), authTokenRaw.bytes.size(), parsedToken)) {
+        fprintf(stderr, "J706F: invalid gatekeeper auth token\n");
+        return false;
+    }
+
+    HardwareAuthToken kmAuthToken{};
+    kmAuthToken.challenge = parsedToken.challenge;
+    kmAuthToken.userId = parsedToken.userId;
+    kmAuthToken.authenticatorId = parsedToken.authenticatorId;
+    kmAuthToken.authenticatorType = static_cast<HardwareAuthenticatorType>(parsedToken.authenticatorType);
+    kmAuthToken.timestamp = parsedToken.timestamp;
+    kmAuthToken.mac.resize(32);
+    memcpy(kmAuthToken.mac.data(), parsedToken.mac, 32);
+
+    std::string padded = handle;
+    while (padded.size() < 16) padded.insert(padded.begin(), '0');
+    std::string ksFileRaw;
+    bool loadedKs = false;
+    for (const std::string& h : {handle, padded}) {
+        const std::string path = "/data/misc/keystore/user_0/1000_USRSKEY_synthetic_password_" + h;
+        if (android::base::ReadFileToString(path, &ksFileRaw)) {
+            loadedKs = true;
+            break;
+        }
+    }
+    std::vector<uint8_t> spKmBlob;
+    if (!loadedKs || !j706f::parseLegacyKeystoreBlob(ksFileRaw, spKmBlob)) {
+        fprintf(stderr, "J706F: cannot load Android 11 synthetic password keystore blob\n");
+        return false;
+    }
+
+    hidl_vec<uint8_t> spKmVec(spKmBlob.size());
+    memcpy(spKmVec.data(), spKmBlob.data(), spKmBlob.size());
+    j706f::SecretBuf kmPlain;
+    if (!keymasterAesGcmDecrypt(km, spKmVec, {}, env.iv.data(),
+                                env.cipherAndTag.data(), env.cipherAndTag.size(),
+                                kmAuthToken, kmPlain)) {
+        fprintf(stderr, "J706F: keymaster failed to unwrap spblob\n");
+        return false;
+    }
+
+    j706f::SecretBuf secdisHash;
+    secdisHash.bytes = j706f::personalizedHash512(
+        "secdiscardable-transform",
+        reinterpret_cast<const uint8_t*>(secdisRaw.data()), secdisRaw.size());
+    j706f::SecretBuf appId;
+    appId.bytes.insert(appId.bytes.end(), pwToken.bytes.begin(), pwToken.bytes.end());
+    appId.bytes.insert(appId.bytes.end(), secdisHash.bytes.begin(), secdisHash.bytes.end());
+
+    j706f::SecretBuf secretKey;
+    if (!j706f::decryptIntermediateGcm(appId.bytes, kmPlain.bytes, secretKey)) {
+        fprintf(stderr, "J706F: intermediate synthetic password GCM verification failed\n");
+        return false;
+    }
+
+    j706f::SecretBuf ceSecret;
+    if (!j706f::deriveCeSecret(env.version, secretKey.bytes, ceSecret)) {
+        fprintf(stderr, "J706F: CE secret derivation failed\n");
+        return false;
+    }
+
+    return unlockKeyDir(km, mode, "user0_ce", "/data/misc/vold/user_keys/ce/0/current",
+                        ceSecret.bytes.data(), ceSecret.bytes.size());
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        fprintf(stderr, "usage: j706f-decrypt --de | --ce-default | --evict <hex>\n");
+        fprintf(stderr, "usage: j706f-decrypt --de | --lock-type | --ce-default | --ce-stdin | --evict <hex>\n");
         return 2;
     }
     if (!checkSafeReadOnlyData()) {
@@ -472,6 +664,11 @@ int main(int argc, char** argv) {
     }
     if (argc != 2) return 2;
 
+    if (!strcmp(argv[1], "--lock-type")) {
+        reportLockType();
+        return 0;
+    }
+
     ModeInfo mode;
     if (!parseMode(mode)) {
         fprintf(stderr, "J706F: cannot parse /data/unencrypted/mode\n");
@@ -479,24 +676,33 @@ int main(int argc, char** argv) {
     }
     printf("fbe_mode=%s version=%d wrappedkey=%d\n", mode.raw.c_str(), mode.version, mode.wrapped ? 1 : 0);
 
-    auto km = getHardwareKeymaster();
-    if (!km) {
-        fprintf(stderr, "J706F: hardware keymaster unavailable\n");
+    sp<IKeymasterDevice> km;
+    sp<IGatekeeper> gk;
+    if (!getHardwareServices(km, gk)) {
+        fprintf(stderr, "J706F: hardware auth services unavailable\n");
         return 1;
     }
 
     if (!strcmp(argv[1], "--de")) {
-        if (!unlockKeyDir(km, mode, "system_de", "/data/unencrypted/key", "", "/data/unencrypted/ref"))
+        if (!unlockKeyDir(km, mode, "system_de", "/data/unencrypted/key", nullptr, 0, "/data/unencrypted/ref"))
             return 1;
-        if (!unlockKeyDir(km, mode, "user0_de", "/data/misc/vold/user_keys/de/0", ""))
+        if (!unlockKeyDir(km, mode, "user0_de", "/data/misc/vold/user_keys/de/0", nullptr, 0))
             return 1;
-        inspectSpblobSummary();
+        reportLockType();
         return 0;
     }
     if (!strcmp(argv[1], "--ce-default")) {
-        if (!unlockKeyDir(km, mode, "user0_ce", "/data/misc/vold/user_keys/ce/0/current", ""))
+        return unlockKeyDir(km, mode, "user0_ce", "/data/misc/vold/user_keys/ce/0/current", nullptr, 0) ? 0 : 1;
+    }
+    if (!strcmp(argv[1], "--ce-stdin")) {
+        std::string credential;
+        if (!readStdinCredential(credential)) {
+            fprintf(stderr, "J706F: empty credential on stdin\n");
             return 1;
-        return 0;
+        }
+        const bool ok = unlockCeWithCredential(km, gk, mode, credential);
+        OPENSSL_cleanse(credential.data(), credential.size());
+        return ok ? 0 : 1;
     }
     return 2;
 }

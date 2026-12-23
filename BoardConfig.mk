@@ -61,7 +61,7 @@ TARGET_RECOVERY_DEVICE_MODULES += android.hardware.boot@1.0-impl-j706f
 TW_INCLUDE_LPDUMP := true
 TW_EXCLUDE_LPTOOLS := true
 TW_NO_SCREEN_BLANK := true
-TW_DEVICE_VERSION := J706F-beta4-1
+TW_DEVICE_VERSION := J706F-beta4-2
 # Match S630601 ROW boot header and Keymaster 4.0 OS/patchlevel configuration.
 PLATFORM_VERSION := 11
 PLATFORM_VERSION_LAST_STABLE := $(PLATFORM_VERSION)
@@ -75,5 +75,5 @@ J706F_SECURITY_LIBS := android.hardware.gatekeeper@1.0 android.hardware.keymaste
     android.hardware.keymaster@4.0 android.hardware.keymaster@4.1 \
     android.hidl.allocator@1.0 android.hidl.memory@1.0 android.hidl.memory.token@1.0 libhidlmemory libion
 TW_RECOVERY_ADDITIONAL_RELINK_LIBRARY_FILES += $(foreach name,$(J706F_SECURITY_LIBS),$(TARGET_OUT_SHARED_LIBRARIES)/$(name).so)
-TARGET_RECOVERY_DEVICE_MODULES += $(J706F_SECURITY_LIBS) libxml2.recovery
+TARGET_RECOVERY_DEVICE_MODULES += $(J706F_SECURITY_LIBS) libxml2.recovery libsqlite.recovery
 TARGET_RECOVERY_DEVICE_MODULES += j706f-stage j706f-decrypt
