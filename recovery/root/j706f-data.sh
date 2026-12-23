@@ -8,12 +8,28 @@ LOCK_TYPE=/tmp/j706f-lock-type
 fail() { echo "J706F: $*" >&2; exit 1; }
 
 bind_media_ro() {
-    test -d /data/media/0 || fail 'missing /data/media/0'
-    mkdir -p /sdcard
-    if ! grep -q ' /sdcard ' /proc/mounts; then
-        mount --bind /data/media/0 /sdcard
-        mount -o remount,ro,bind /sdcard
+    if [ ! -d /data/media/0 ]; then
+        echo 'J706F: missing /data/media/0' >&2
+        return 1
     fi
+    mkdir -p /sdcard || return 1
+    if ! grep -q ' /sdcard ' /proc/mounts; then
+        mount --bind /data/media/0 /sdcard || return 1
+    fi
+    mount -o remount,ro,bind /sdcard || return 1
+    sdcard_ro=0
+    while read -r _dev sdcard_mnt _fs sdcard_opts _rest; do
+        if [ "$sdcard_mnt" = /sdcard ]; then
+            case ",$sdcard_opts," in
+                *,ro,*) sdcard_ro=1 ;;
+            esac
+        fi
+    done </proc/mounts
+    if [ "$sdcard_ro" != 1 ]; then
+        echo 'J706F: /sdcard is not read-only' >&2
+        return 1
+    fi
+    return 0
 }
 
 lock_session() {
@@ -26,14 +42,24 @@ lock_session() {
             j706f-decrypt --evict "$ref" || true
         done <"$REFS"
     fi
-    rm -f "$REFS" "$LOCK_TYPE"
     if grep -q ' /data ' /proc/mounts; then
         umount /data || true
+    fi
+    if grep -q ' /data ' /proc/mounts; then
+        data_unmounted=0
+    else
+        rm -f "$REFS" "$LOCK_TYPE"
+        data_unmounted=1
     fi
     sh /system/etc/j706f-security.sh stop || true
     if grep -q ' /vendor ' /proc/mounts; then
         umount /vendor || true
     fi
+    if [ "$data_unmounted" != 1 ]; then
+        echo 'J706F: failed to unmount /data' >&2
+        return 1
+    fi
+    return 0
 }
 
 case "${1:-}" in
@@ -54,8 +80,15 @@ case "${1:-}" in
         grep -q ' /data ' /proc/mounts || fail '/data is not mounted'
         ce_out=$(j706f-decrypt --ce-stdin)
         printf '%s\n' "$ce_out"
-        printf '%s\n' "$ce_out" | sed -n 's/.*ref=\([0-9a-f]*\).*/\1/p' >>"$REFS"
-        bind_media_ro
+        ce_ref=$(printf '%s\n' "$ce_out" | sed -n 's/.*ref=\([0-9a-f]*\).*/\1/p')
+        [ -z "$ce_ref" ] || printf '%s\n' "$ce_ref" >>"$REFS"
+        if ! bind_media_ro; then
+            printf '%s\n' "$ce_ref" | while IFS= read -r ref; do
+                [ -n "$ref" ] || continue
+                j706f-decrypt --evict "$ref" || true
+            done
+            fail 'failed to mount /sdcard read-only'
+        fi
         printf 'unlocked\n' >"$LOCK_TYPE"
         echo 'J706F: read-only /data unlocked'
         exit 0

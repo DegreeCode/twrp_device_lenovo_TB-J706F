@@ -75,7 +75,7 @@ def check_alpha3(files):
     print('Verified landscape theme and both GT7386 configuration paths.')
 
 
-def check_dynamic_partitions(files, usb_otg, media, backups):
+def check_dynamic_partitions(files, usb_otg, media, backups, flash_os=False):
     require(b'ro.boot.dynamic_partitions=true\n' in files['prop.default'], 'dynamic partitions')
     require(b'service lpdumpd /system/bin/lpdumpd' in files['system/etc/init/lpdumpd.rc'],
             'lpdump binder service')
@@ -100,11 +100,11 @@ def check_dynamic_partitions(files, usb_otg, media, backups):
         require(hashlib.sha256(fstab).hexdigest() ==
                 'be938d0e8515a27e661a31d3f995b749aae994fa18f7614da1d1e9d947d90638',
                 'Alpha 4 recovery fstab')
-    check_partition_map(fstab.decode(), usb_otg, media, backups)
+    check_partition_map(fstab.decode(), usb_otg, media, backups, flash_os)
     print('Verified active-slot fstab, logical mount policy, lpdump and fastbootd.')
 
 
-def check_partition_map(text, usb_otg=False, media=False, backups=False):
+def check_partition_map(text, usb_otg=False, media=False, backups=False, flash_os=False):
     logical = {'system', 'system_ext', 'vendor', 'product'}
     physical = {'boot', 'recovery', 'dtbo', 'vbmeta', 'vbmeta_system'}
     seen = set()
@@ -137,7 +137,10 @@ def check_partition_map(text, usb_otg=False, media=False, backups=False):
             else:
                 require(name in physical and fs == 'emmc', mount)
                 require(device == '/dev/block/by-name/' + name, device)
-                require(flags == f'flags=slotselect;flashimg=0;backup={int(backups)}', name)
+                flashimg = int(flash_os and name in ('boot', 'recovery', 'dtbo'))
+                backup = int(backups or flash_os)
+                require(flags == f'flags=slotselect;flashimg={flashimg};backup={backup}',
+                        name)
         require(name not in seen, 'duplicate ' + name)
         seen.add(name)
     expected = logical | physical | {'external_sd'}
@@ -221,6 +224,9 @@ def check(args, tmp):
     beta2 = int(args.version.rsplit('-', 1)[1]) if args.version.startswith('beta2-') else 0
     beta3 = int(args.version.rsplit("-", 1)[1]) if args.version.startswith("beta3-") else 0
     beta4 = int(args.version.rsplit("-", 1)[1]) if args.version.startswith("beta4-") else 0
+    beta5 = int(args.version.rsplit("-", 1)[1]) if args.version.startswith("beta5-") else 0
+    if beta5 >= 1:
+        beta4 = 4
     if beta4:
         beta3 = 14
     if beta3:
@@ -358,6 +364,10 @@ def check(args, tmp):
         require(b'J706F: adding read-only Internal Storage to MTP' in recovery and
                 b'J706F: read-only /data unlocked on startup' in recovery,
                 "missing GUI read-only FBE and MTP integration")
+    if beta5 >= 1:
+        require(b'J706F: flashed verified image to ' in recovery and
+                b'J706F: restored verified raw partition ' in recovery,
+                "missing verified image write policy")
     check_dependencies(files, tmp / 'elf', tools, extra_paths)
     props = files['prop.default']
     require(b'ro.product.vendor.device=J706F\n' in props, 'device')
@@ -370,7 +380,7 @@ def check(args, tmp):
                 '6010e65174aef1ccb13f906ff92e694b0009309e6e13b73e39dbf95c3e99bd0a',
                 'Alpha 2-4 USB init')
     if dynamic:
-        check_dynamic_partitions(files, usb_otg, media, beta >= 2)
+        check_dynamic_partitions(files, usb_otg, media, beta >= 2, beta5 >= 1)
     else:
         require(hashlib.sha256(files['system/etc/recovery.fstab']).hexdigest() ==
                 'a25cc17bd3fd45636a56314faddd878c8ebd88d7dcc4fe38cafc279e6e316fb9',
@@ -382,7 +392,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5', 'beta1-6', 'beta1-7', 'beta1-8', 'beta1-9', 'beta1-10', 'beta1-11', 'beta2-1', 'beta2-2', 'beta2-3', 'beta2-4', 'beta2-5', 'beta2-6', 'beta2-7', 'beta2-8', 'beta2-9', 'beta2-10', 'beta3-1', 'beta3-2', 'beta3-3', 'beta3-4', 'beta3-5', 'beta3-6', 'beta3-7', 'beta3-8', 'beta3-9', 'beta3-10', 'beta3-11', 'beta3-13', 'beta3-14', 'beta4-1', 'beta4-2', 'beta4-3', 'beta4-4'], default='beta4-4')
+    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5', 'beta1-6', 'beta1-7', 'beta1-8', 'beta1-9', 'beta1-10', 'beta1-11', 'beta2-1', 'beta2-2', 'beta2-3', 'beta2-4', 'beta2-5', 'beta2-6', 'beta2-7', 'beta2-8', 'beta2-9', 'beta2-10', 'beta3-1', 'beta3-2', 'beta3-3', 'beta3-4', 'beta3-5', 'beta3-6', 'beta3-7', 'beta3-8', 'beta3-9', 'beta3-10', 'beta3-11', 'beta3-13', 'beta3-14', 'beta4-1', 'beta4-2', 'beta4-3', 'beta4-4', 'beta5-1'], default='beta5-1')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:

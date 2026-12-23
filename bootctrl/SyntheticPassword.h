@@ -22,9 +22,11 @@ constexpr size_t kAuthTokenWireSize = 69;
 
 struct SecretBuf {
     std::vector<uint8_t> bytes;
-    ~SecretBuf() {
+    void clear() {
         if (!bytes.empty()) OPENSSL_cleanse(bytes.data(), bytes.size());
+        bytes.clear();
     }
+    ~SecretBuf() { clear(); }
 };
 
 struct PasswordData {
@@ -140,12 +142,16 @@ inline std::vector<uint8_t> personalizedHash512(const char* prefix,
     std::vector<uint8_t> digest(SHA512_DIGEST_LENGTH, 0);
     unsigned int outLen = 0;
     EVP_MD_CTX* ctx = EVP_MD_CTX_new();
-    if (ctx) {
-        EVP_DigestInit_ex(ctx, EVP_sha512(), nullptr);
-        EVP_DigestUpdate(ctx, pad.data(), pad.size());
-        EVP_DigestUpdate(ctx, data, len);
-        EVP_DigestFinal_ex(ctx, digest.data(), &outLen);
-        EVP_MD_CTX_free(ctx);
+    if (!ctx) return {};
+    const bool ok = EVP_DigestInit_ex(ctx, EVP_sha512(), nullptr) == 1 &&
+                    EVP_DigestUpdate(ctx, pad.data(), pad.size()) == 1 &&
+                    EVP_DigestUpdate(ctx, data, len) == 1 &&
+                    EVP_DigestFinal_ex(ctx, digest.data(), &outLen) == 1 &&
+                    outLen == SHA512_DIGEST_LENGTH;
+    EVP_MD_CTX_free(ctx);
+    if (!ok) {
+        OPENSSL_cleanse(digest.data(), digest.size());
+        return {};
     }
     return digest;
 }
@@ -197,7 +203,7 @@ inline bool derivePasswordToken(const PasswordData& pwd,
                        pwd.salt.data(), pwd.salt.size(),
                        N, r, p, kMaxMem,
                        tokenOut.bytes.data(), tokenOut.bytes.size()) != 1) {
-        tokenOut.bytes.clear();
+        tokenOut.clear();
         return false;
     }
     return true;
@@ -210,6 +216,7 @@ inline bool decryptIntermediateGcm(const std::vector<uint8_t>& appId,
     if (kmPlaintext.size() <= kGcmNonceSize + kGcmTagSize) return false;
     SecretBuf keyHash;
     keyHash.bytes = personalizedHash512("application-id", appId.data(), appId.size());
+    if (keyHash.bytes.size() != SHA512_DIGEST_LENGTH) return false;
     const uint8_t* iv = kmPlaintext.data();
     const uint8_t* ct = kmPlaintext.data() + kGcmNonceSize;
     const size_t ctLen = kmPlaintext.size() - kGcmNonceSize - kGcmTagSize;
@@ -225,7 +232,7 @@ inline bool decryptIntermediateGcm(const std::vector<uint8_t>& appId,
               EVP_DecryptFinal_ex(ctx, secretKeyOut.bytes.data() + outLen, &finalLen) == 1 &&
               static_cast<size_t>(outLen + finalLen) == ctLen;
     EVP_CIPHER_CTX_free(ctx);
-    if (!ok) secretKeyOut.bytes.clear();
+    if (!ok) secretKeyOut.clear();
     return ok;
 }
 
@@ -241,7 +248,11 @@ inline bool deriveCeSecret(uint8_t spblobVersion,
     }
     if (spblobVersion == 1 || spblobVersion == 2) {
         ceSecretOut.bytes = personalizedHash512("fbe-key", secretKey.data(), secretKey.size());
-        return ceSecretOut.bytes.size() == SHA512_DIGEST_LENGTH;
+        if (ceSecretOut.bytes.size() != SHA512_DIGEST_LENGTH) {
+            ceSecretOut.clear();
+            return false;
+        }
+        return true;
     }
     return false;
 }
@@ -254,6 +265,7 @@ inline bool decryptWithoutKeymaster(const std::vector<uint8_t>& appId,
     SecretBuf keyHash;
     keyHash.bytes = personalizedHash512(
         "Android key wrapping key generation SHA512", appId.data(), appId.size());
+    if (keyHash.bytes.size() != SHA512_DIGEST_LENGTH) return false;
     const auto* iv = reinterpret_cast<const uint8_t*>(ciphertext.data());
     const auto* ct = iv + kGcmNonceSize;
     const size_t ctLen = ciphertext.size() - kGcmNonceSize - kGcmTagSize;
@@ -269,7 +281,7 @@ inline bool decryptWithoutKeymaster(const std::vector<uint8_t>& appId,
               EVP_DecryptFinal_ex(ctx, plaintextOut.bytes.data() + outLen, &finalLen) == 1 &&
               static_cast<size_t>(outLen + finalLen) == ctLen;
     EVP_CIPHER_CTX_free(ctx);
-    if (!ok) plaintextOut.bytes.clear();
+    if (!ok) plaintextOut.clear();
     return ok;
 }
 

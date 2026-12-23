@@ -216,7 +216,7 @@ static bool keymasterAesGcmDecrypt(const sp<IKeymasterDevice>& km,
 
     const uint8_t* ptr = bodyAndMac;
     size_t remaining = bodyAndMacLen;
-    plaintextOut.bytes.clear();
+    plaintextOut.clear();
 
     while (remaining > 0) {
         hidl_vec<uint8_t> chunk;
@@ -281,6 +281,10 @@ static bool decryptKeyDir(const sp<IKeymasterDevice>& km,
         appId.bytes = j706f::personalizedHash512(
             kHashPrefixSecdiscardable,
             reinterpret_cast<const uint8_t*>(secdis.data()), secdis.size());
+        if (appId.bytes.size() != SHA512_DIGEST_LENGTH) {
+            fprintf(stderr, "J706F: secdiscardable hash failed for %s\n", dir.c_str());
+            return false;
+        }
     }
     if (secret && secretLen > 0) {
         appId.bytes.insert(appId.bytes.end(), secret, secret + secretLen);
@@ -396,6 +400,8 @@ static bool installFscryptKey(const ModeInfo& mode,
     return true;
 }
 
+static bool evictKeyHex(const std::string& hex);
+
 static bool unlockKeyDir(const sp<IKeymasterDevice>& km,
                          const ModeInfo& mode,
                          const std::string& label,
@@ -422,6 +428,7 @@ static bool unlockKeyDir(const sp<IKeymasterDevice>& km,
             expected.size() != ref.size() ||
             memcmp(expected.data(), ref.data(), ref.size()) != 0) {
             fprintf(stderr, "J706F: descriptor mismatch vs %s\n", expectedRefPath);
+            (void)evictKeyHex(toHex(ref.data(), ref.size()));
             return false;
         }
     }
@@ -453,6 +460,13 @@ static bool evictKeyHex(const std::string& hex) {
     }
     if (ioctl(fd, FS_IOC_REMOVE_ENCRYPTION_KEY, &arg) != 0) {
         fprintf(stderr, "J706F: FS_IOC_REMOVE_ENCRYPTION_KEY failed: %s\n", strerror(errno));
+        return false;
+    }
+    if (arg.removal_status_flags &
+        (FSCRYPT_KEY_REMOVAL_STATUS_FLAG_FILES_BUSY |
+         FSCRYPT_KEY_REMOVAL_STATUS_FLAG_OTHER_USERS)) {
+        fprintf(stderr, "J706F: warning: key removal incomplete status_flags=0x%x\n",
+                arg.removal_status_flags);
         return false;
     }
     printf("evicted ref=%s status_flags=0x%x\n", hex.c_str(), arg.removal_status_flags);
@@ -529,6 +543,10 @@ static bool readStdinCredential(std::string& out) {
     char buf[512]{};
     if (!fgets(buf, sizeof(buf), stdin)) return false;
     size_t len = strlen(buf);
+    if (len >= sizeof(buf) - 1 && buf[len - 1] != '\n' && !feof(stdin)) {
+        OPENSSL_cleanse(buf, sizeof(buf));
+        return false;
+    }
     while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) buf[--len] = '\0';
     out.assign(buf, len);
     OPENSSL_cleanse(buf, sizeof(buf));
@@ -567,6 +585,10 @@ static bool unlockCeWithCredential(const sp<IKeymasterDevice>& km,
     j706f::SecretBuf gkToken;
     gkToken.bytes = j706f::personalizedHash512("user-gk-authentication",
                                                pwToken.bytes.data(), pwToken.bytes.size());
+    if (gkToken.bytes.size() != SHA512_DIGEST_LENGTH) {
+        fprintf(stderr, "J706F: gatekeeper token hash failed\n");
+        return false;
+    }
 
     hidl_vec<uint8_t> enrolledHandle(pwd.handle.size());
     memcpy(enrolledHandle.data(), pwd.handle.data(), pwd.handle.size());
@@ -641,6 +663,10 @@ static bool unlockCeWithCredential(const sp<IKeymasterDevice>& km,
     secdisHash.bytes = j706f::personalizedHash512(
         "secdiscardable-transform",
         reinterpret_cast<const uint8_t*>(secdisRaw.data()), secdisRaw.size());
+    if (secdisHash.bytes.size() != SHA512_DIGEST_LENGTH) {
+        fprintf(stderr, "J706F: secdiscardable transform hash failed\n");
+        return false;
+    }
     j706f::SecretBuf appId;
     appId.bytes.insert(appId.bytes.end(), pwToken.bytes.begin(), pwToken.bytes.end());
     appId.bytes.insert(appId.bytes.end(), secdisHash.bytes.begin(), secdisHash.bytes.end());

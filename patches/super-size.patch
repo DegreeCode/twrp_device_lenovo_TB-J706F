@@ -36,7 +36,7 @@ index 0078524..ed6faa7 100644
  #ifdef TW_NO_FLASH_CURRENT_TWRP
  	mConst.SetValue("tw_no_flash_current_twrp", "1");
 diff --git a/gui/action.cpp b/gui/action.cpp
-index 0d09400..615b87f 100755
+index 0d09400..5f106cb 100755
 --- a/gui/action.cpp
 +++ b/gui/action.cpp
 @@ -1272,7 +1272,7 @@ int GUIAction::nandroid(std::string arg)
@@ -48,16 +48,25 @@ index 0d09400..615b87f 100755
  				}
  			} else {
  				operation_end(1);
-@@ -1522,6 +1522,8 @@ int GUIAction::decrypt(std::string arg __unused)
+@@ -1521,7 +1521,17 @@ int GUIAction::decrypt(std::string arg __unused)
+ 	} else {
  		string Password;
  		string userID;
++		struct ScopedPasswordCleanse {
++			string& s;
++			~ScopedPasswordCleanse() {
++				volatile char* p = s.empty() ? nullptr : &s[0];
++				for (size_t i = 0; i < s.size(); ++i)
++					p[i] = '\0';
++			}
++		} password_guard{Password};
  		DataManager::GetValue("tw_crypto_password", Password);
 +		DataManager::SetValue("tw_crypto_password", "");
 +		DataManager::SetValue("tw_crypto_display", "");
  
  		if (DataManager::GetIntValue(TW_IS_FBE)) {  // for FBE
  			DataManager::GetValue("tw_crypto_user_id", userID);
-@@ -1794,6 +1796,11 @@ int GUIAction::flashimage(std::string arg __unused)
+@@ -1794,6 +1804,11 @@ int GUIAction::flashimage(std::string arg __unused)
  	bool flag = true;
  
  	operation_start("Flash Image");
@@ -69,7 +78,7 @@ index 0d09400..615b87f 100755
  	string path, filename;
  	DataManager::GetValue("tw_zip_location", path);
  	DataManager::GetValue("tw_file", filename);
-@@ -1950,6 +1957,7 @@ int GUIAction::togglebacklight(std::string arg __unused)
+@@ -1950,6 +1965,7 @@ int GUIAction::togglebacklight(std::string arg __unused)
  int GUIAction::setbootslot(std::string arg)
  {
  	operation_start("Set Boot Slot");
@@ -77,7 +86,7 @@ index 0d09400..615b87f 100755
  	if (!simulate) {
  		if (PartitionManager.Find_Partition_By_Path("/vendor")) {
  			if (!PartitionManager.UnMount_By_Path("/vendor", false)) {
-@@ -1959,12 +1967,12 @@ int GUIAction::setbootslot(std::string arg)
+@@ -1959,12 +1975,12 @@ int GUIAction::setbootslot(std::string arg)
  				PartitionManager.UnMount_By_Path("/vendor", false, MNT_DETACH);
  			}
  		}
@@ -152,7 +161,7 @@ index c2ff0fe..546edc0 100755
  				PartitionManager.Update_System_Details();
  				sideload = 1; // Causes device to go to the home screen afterwards
 diff --git a/partition.cpp b/partition.cpp
-index 184cb16..ec2c227 100755
+index 184cb16..a4b9ddb 100755
 --- a/partition.cpp
 +++ b/partition.cpp
 @@ -41,6 +41,7 @@
@@ -210,11 +219,14 @@ index 184cb16..ec2c227 100755
  	bool wiped = false, update_crypt = false, recreate_media = true;
  	int check;
  
-@@ -2098,6 +2109,11 @@ bool TWPartition::Backup(PartitionSettings *part_settings, pid_t *tar_fork_pid)
+@@ -2098,6 +2109,14 @@ bool TWPartition::Backup(PartitionSettings *part_settings, pid_t *tar_fork_pid)
  }
  
  bool TWPartition::Restore(PartitionSettings *part_settings) {
-+	if (!j706f::lab() || part_settings->adbbackup || Mount_Point != "/boot" ||
++	const bool allow_lab = j706f::lab() && Mount_Point == "/boot";
++	const bool allow_device = !j706f::lab() &&
++	    j706f::controlledWriteTarget(Mount_Point, Actual_Block_Device);
++	if ((!allow_lab && !allow_device) || part_settings->adbbackup ||
 +	    Backup_Method != BM_DD || Get_Restore_File_System(part_settings) != "emmc") {
 +		LOGERR("J706F: restore destination denied\n");
 +		return false;
@@ -222,17 +234,20 @@ index 184cb16..ec2c227 100755
  	TWFunc::GUI_Operation_Text(TW_RESTORE_TEXT, Display_Name, gui_parse_text("{@restoring_hdr}"));
  	LOGINFO("Restore filename is: %s/%s\n", part_settings->Backup_Folder.c_str(), Backup_FileName.c_str());
  
-@@ -2804,7 +2820,8 @@ bool TWPartition::Raw_Read_Write(PartitionSettings *part_settings) {
+@@ -2804,7 +2823,11 @@ bool TWPartition::Raw_Read_Write(PartitionSettings *part_settings) {
  	bool ret = false;
  	void* buffer = NULL;
  	unsigned long long backedup_size = 0;
 -	string srcfn, destfn;
 +	string srcfn, destfn, output;
 +	const bool local_backup = !part_settings->adbbackup && part_settings->PM_Method == PM_BACKUP;
++	const bool device_restore = !part_settings->adbbackup && part_settings->PM_Method == PM_RESTORE && !j706f::lab();
++	bool write_unlocked = false;
++	j706f::ScopedBlockWriteUnlock write_guard;
  
  	if (part_settings->PM_Method == PM_BACKUP) {
  		srcfn = Actual_Block_Device;
-@@ -2815,16 +2832,12 @@ bool TWPartition::Raw_Read_Write(PartitionSettings *part_settings) {
+@@ -2815,25 +2838,59 @@ bool TWPartition::Raw_Read_Write(PartitionSettings *part_settings) {
  		}
  	}
  	else {
@@ -242,28 +257,41 @@ index 184cb16..ec2c227 100755
 -		destfn = Actual_Block_Device;
 -		if (part_settings->adbbackup) {
 -			srcfn = TW_ADB_RESTORE;
--		} else {
--			srcfn = part_settings->Backup_Folder + "/" + Backup_FileName;
--			Remain = TWFunc::Get_File_Size(srcfn);
--		}
 +		if (part_settings->adbbackup || part_settings->PM_Method != PM_RESTORE)
 +			return false;
-+		destfn = j706f::kTarget;
 +		srcfn = part_settings->Backup_Folder + "/" + Backup_FileName;
 +		Remain = TWFunc::Get_File_Size(srcfn);
-+		if (Remain != j706f::kBootBytes) return false;
++		if (j706f::lab()) {
++			destfn = j706f::kTarget;
++			if (Remain != j706f::kBootBytes) return false;
+ 		} else {
+-			srcfn = part_settings->Backup_Folder + "/" + Backup_FileName;
+-			Remain = TWFunc::Get_File_Size(srcfn);
++			if (!j706f::controlledWriteTarget(Mount_Point, Actual_Block_Device))
++				return false;
++			const auto part_bytes = IOCTL_Get_Block_Size();
++			if (!part_bytes || Remain != part_bytes) return false;
++			destfn = Actual_Block_Device;
+ 		}
  	}
  
- 	src_fd = open(srcfn.c_str(), O_RDONLY | O_LARGEFILE);
-@@ -2833,7 +2846,24 @@ bool TWPartition::Raw_Read_Write(PartitionSettings *part_settings) {
+-	src_fd = open(srcfn.c_str(), O_RDONLY | O_LARGEFILE);
++	src_fd = open(srcfn.c_str(), O_RDONLY | O_LARGEFILE | (part_settings->PM_Method == PM_RESTORE ? (O_NOFOLLOW | O_CLOEXEC) : 0));
+ 	if (src_fd < 0) {
+ 		gui_msg(Msg(msg::kError, "error_opening_strerr=Error opening: '{1}' ({2})")(srcfn.c_str())(strerror(errno)));
  		return false;
  	}
  
 -	dest_fd = open(destfn.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_LARGEFILE, S_IRUSR | S_IWUSR);
 +	// Check the same descriptor the copy loop will read.
 +	if (part_settings->PM_Method == PM_RESTORE &&
-+	    !j706f::matchesBoot(part_settings->Backup_Folder, src_fd)) {
++	    !j706f::matchesRawImage(part_settings->Backup_Folder, Mount_Point, src_fd)) {
 +		LOGERR("J706F: incompatible boot backup\n");
++		close(src_fd);
++		return false;
++	}
++	if (device_restore && !j706f::validateImageFd(Mount_Point, src_fd, Remain)) {
++		LOGERR("J706F: invalid partition image header for %s\n", Mount_Point.c_str());
 +		close(src_fd);
 +		return false;
 +	}
@@ -274,14 +302,22 @@ index 184cb16..ec2c227 100755
 +		dest_fd = open(output.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_LARGEFILE, S_IRUSR | S_IWUSR);
 +	else if (local_backup)
 +		dest_fd = open(output.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_LARGEFILE, S_IRUSR | S_IWUSR);
-+	else
++	else if (j706f::lab()) {
 +		dest_fd = j706f::openBootTarget(Mount_Point, Actual_Block_Device);
-+	if (!local_backup && dest_fd < 0)
-+		LOGERR("J706F: RAM target denied\n");
++		if (dest_fd < 0)
++			LOGERR("J706F: RAM target denied\n");
++	} else {
++		if (!write_guard.unlock(Mount_Point, Actual_Block_Device)) {
++			LOGERR("J706F: controlled write unlock denied for %s\n", Actual_Block_Device.c_str());
++			goto exit;
++		}
++		write_unlocked = true;
++		dest_fd = open(destfn.c_str(), O_WRONLY | O_LARGEFILE | O_CLOEXEC);
++	}
  	if (dest_fd < 0) {
  		gui_msg(Msg(msg::kError, "error_opening_strerr=Error opening: '{1}' ({2})")(destfn.c_str())(strerror(errno)));
  		goto exit;
-@@ -2879,21 +2909,34 @@ bool TWPartition::Raw_Read_Write(PartitionSettings *part_settings) {
+@@ -2879,21 +2936,42 @@ bool TWPartition::Raw_Read_Write(PartitionSettings *part_settings) {
  	}
  	if (part_settings->progress)
  		part_settings->progress->UpdateDisplayDetails(true);
@@ -302,6 +338,14 @@ index 184cb16..ec2c227 100755
 +		ret = false;
 +	}
 +	free(buffer);
++	if (write_unlocked) {
++		if (!write_guard.relock()) {
++			LOGERR("J706F: failed to re-lock %s\n", destfn.c_str());
++			ret = false;
++		} else if (ret) {
++			LOGINFO("J706F: restored verified raw partition %s\n", Mount_Point.c_str());
++		}
++	}
 +	if (local_backup && dest_fd >= 0) {
 +		if (!ret || PartitionManager.Check_Backup_Cancel() != 0 ||
 +		    rename(output.c_str(), destfn.c_str()) != 0) {
@@ -326,7 +370,7 @@ index 184cb16..ec2c227 100755
  	return ret;
  }
  
-@@ -3296,44 +3339,8 @@ uint64_t TWPartition::Get_Max_FileSize() {
+@@ -3296,44 +3374,8 @@ uint64_t TWPartition::Get_Max_FileSize() {
  	return maxFileSize - 1;
  }
  
@@ -374,7 +418,7 @@ index 184cb16..ec2c227 100755
  }
  
 diff --git a/partitionmanager.cpp b/partitionmanager.cpp
-index 2766b4c..c53cdb6 100755
+index 2766b4c..30996fe 100755
 --- a/partitionmanager.cpp
 +++ b/partitionmanager.cpp
 @@ -62,6 +62,7 @@
@@ -433,20 +477,22 @@ index 2766b4c..c53cdb6 100755
  	FILE *fstabFile;
  	char fstab_line[MAX_FSTAB_LINE_LENGTH];
  	bool parse_userdata = false;
-@@ -956,6 +997,12 @@ bool TWPartitionManager::Backup_Partition(PartitionSettings *part_settings) {
+@@ -956,6 +997,14 @@ bool TWPartitionManager::Backup_Partition(PartitionSettings *part_settings) {
  		if (!part_settings->adbbackup && part_settings->generate_digest) {
  			if (!twrpDigestDriver::Make_Digest(Full_Filename))
  				goto backup_error;
-+			if (part_settings->Part->Mount_Point == "/boot" &&
-+			    !j706f::bindBoot(part_settings->Backup_Folder, Full_Filename,
-+			                     part_settings->Part->Actual_Block_Device)) {
++			if (j706f::isControlledWriteMount(part_settings->Part->Mount_Point) &&
++			    !j706f::bindRawImage(part_settings->Backup_Folder,
++			                         part_settings->Part->Mount_Point,
++			                         Full_Filename,
++			                         part_settings->Part->Actual_Block_Device)) {
 +				LOGERR("J706F: boot backup identity unavailable\n");
 +				goto backup_error;
 +			}
  		}
  
  		if (part_settings->Part->Has_SubPartition) {
-@@ -1068,7 +1115,7 @@ int TWPartitionManager::Cancel_Backup() {
+@@ -1068,7 +1117,7 @@ int TWPartitionManager::Cancel_Backup() {
  
  int TWPartitionManager::Run_Backup(bool adbbackup) {
  	PartitionSettings part_settings;
@@ -455,7 +501,7 @@ index 2766b4c..c53cdb6 100755
  	string Backup_Name, Backup_List, backup_path;
  	unsigned long long total_bytes = 0, free_space = 0;
  	TWPartition* storage = NULL;
-@@ -1095,11 +1142,10 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
+@@ -1095,11 +1144,10 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
  	if (!Mount_Current_Storage(true))
  		return false;
  
@@ -471,7 +517,7 @@ index 2766b4c..c53cdb6 100755
  
  	DataManager::GetValue(TW_BACKUPS_FOLDER_VAR, part_settings.Backup_Folder);
  	DataManager::GetValue(TW_BACKUP_NAME, Backup_Name);
-@@ -1181,7 +1227,7 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
+@@ -1181,7 +1229,7 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
  		disable_free_space_check = true;
  
  	if (!disable_free_space_check) {
@@ -480,7 +526,7 @@ index 2766b4c..c53cdb6 100755
  			// We require an extra 32MB just in case
  			gui_err("no_space=Not enough free space on storage.");
  			return false;
-@@ -1205,13 +1251,22 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
+@@ -1205,13 +1253,22 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
  		}
  	}
  
@@ -504,7 +550,7 @@ index 2766b4c..c53cdb6 100755
  		backup_path = Backup_List.substr(start_pos, end_pos - start_pos);
  		part_settings.Part = Find_Partition_By_Path(backup_path);
  		if (part_settings.Part != NULL) {
-@@ -1224,6 +1279,11 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
+@@ -1224,6 +1281,11 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
  		end_pos = Backup_List.find(";", start_pos);
  	}
  
@@ -516,7 +562,7 @@ index 2766b4c..c53cdb6 100755
  	// Average BPS
  	if (part_settings.img_time == 0)
  		part_settings.img_time = 1;
-@@ -1349,6 +1409,12 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
+@@ -1349,6 +1411,12 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
  	if (!Mount_Current_Storage(true))
  		return false;
  
@@ -529,18 +575,41 @@ index 2766b4c..c53cdb6 100755
  	DataManager::GetValue(TW_SKIP_DIGEST_CHECK_VAR, check_digest);
  	if (check_digest > 0) {
  		// Check Digest files first before restoring to ensure that all of them match before starting a restore
-@@ -1359,6 +1425,10 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
+@@ -1359,6 +1427,33 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
  	}
  	gui_msg("calc_restore=Calculating restore details...");
  	DataManager::GetValue("tw_restore_selected", Restore_List);
-+	if (!j706f::lab() || Restore_List != "/boot;") {
-+		LOGERR("J706F: restore destination denied\n");
-+		return false;
++	if (j706f::lab()) {
++		if (Restore_List != "/boot;") {
++			LOGERR("J706F: restore destination denied\n");
++			return false;
++		}
++	} else {
++		bool valid_selection = !Restore_List.empty();
++		size_t check_start = 0;
++		while (valid_selection && check_start < Restore_List.size()) {
++			const size_t check_end = Restore_List.find(";", check_start);
++			if (check_end == string::npos) {
++				valid_selection = false;
++				break;
++			}
++			const string item = Restore_List.substr(check_start, check_end - check_start);
++			TWPartition* candidate = Find_Partition_By_Path(item);
++			if (!candidate || !j706f::controlledWriteTarget(candidate->Mount_Point, candidate->Actual_Block_Device)) {
++				valid_selection = false;
++				break;
++			}
++			check_start = check_end + 1;
++		}
++		if (!valid_selection) {
++			LOGERR("J706F: restore destination denied\n");
++			return false;
++		}
 +	}
  
  	if (!Restore_List.empty()) {
  		end_pos = Restore_List.find(";", start_pos);
-@@ -1372,12 +1442,28 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
+@@ -1372,12 +1467,28 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
  				}
  
  				string Full_Filename = part_settings.Backup_Folder + "/" + part_settings.Part->Backup_FileName;
@@ -570,7 +639,7 @@ index 2766b4c..c53cdb6 100755
  					return false;
  				part_settings.partition_count++;
  				part_settings.total_restore_size += part_settings.Part->Get_Restore_Size(&part_settings);
-@@ -2221,7 +2307,12 @@ int TWPartitionManager::Decrypt_Device(string Password, int user_id) {
+@@ -2221,7 +2332,12 @@ int TWPartitionManager::Decrypt_Device(string Password, int user_id) {
  	}
  	return 0;
  #else
@@ -584,7 +653,7 @@ index 2766b4c..c53cdb6 100755
  	return -1;
  #endif
  	return 1;
-@@ -2832,6 +2923,16 @@ void TWPartitionManager::Add_All_MTP_Storage(void) {
+@@ -2832,6 +2948,16 @@ void TWPartitionManager::Add_All_MTP_Storage(void) {
  		if ((*iter)->Is_Storage && (*iter)->Is_Present && (*iter)->Mount(false))
  			Add_Remove_MTP_Storage((*iter), MTP_MESSAGE_ADD_STORAGE);
  	}
@@ -601,7 +670,7 @@ index 2766b4c..c53cdb6 100755
  #else
  	return;
  #endif
-@@ -2996,85 +3097,18 @@ bool TWPartitionManager::Remove_MTP_Storage(unsigned int Storage_ID) {
+@@ -2996,84 +3122,53 @@ bool TWPartitionManager::Remove_MTP_Storage(unsigned int Storage_ID) {
  }
  
  bool TWPartitionManager::Flash_Image(string& path, string& filename) {
@@ -618,13 +687,26 @@ index 2766b4c..c53cdb6 100755
 -
 -	if (!TWFunc::Path_Exists(full_filename)) {
 -		if (!Mount_By_Path(full_filename, true)) {
--			return false;
--		}
++	if (DataManager::GetIntValue("tw_flash_both_slots") != 0) {
++		LOGERR("J706F: image operation denied\n");
++		return false;
++	}
++	const string flash_list = DataManager::GetStrValue("tw_flash_partition");
++	if (j706f::lab()) {
++		if (flash_list != "/boot;") {
++			LOGERR("J706F: image operation denied\n");
+ 			return false;
+ 		}
 -		if (!TWFunc::Path_Exists(full_filename)) {
 -			gui_msg(Msg(msg::kError, "unable_to_locate=Unable to locate {1}.")(full_filename));
--			return false;
--		}
--	}
++		auto* boot = Find_Partition_By_Path("/boot");
++		if (!boot || !j706f::stageBoot(path, filename, boot->Actual_Block_Device)) {
++			LOGERR("J706F: invalid RAM boot candidate\n");
+ 			return false;
+ 		}
++		LOGINFO("J706F: staged boot image in RAM only\n");
++		return true;
+ 	}
 -
 -	DataManager::GetValue("tw_flash_partition", Flash_List);
 -	Repack_Type repack = REPLACE_NONE;
@@ -667,13 +749,18 @@ index 2766b4c..c53cdb6 100755
 -			start_pos = end_pos + 1;
 -			end_pos = Flash_List.find(";", start_pos);
 -		}
--	}
++	const size_t sep = flash_list.find(';');
++	if (sep == string::npos || sep == 0 || sep + 1 != flash_list.size()) {
++		LOGERR("J706F: image operation denied\n");
++		return false;
+ 	}
 -
 -	if (partition_count == 0) {
 -		gui_err("no_part_flash=No partitions selected for flashing.");
-+	// No flash, sparse conversion or repacking on physical devices.
-+	if (!j706f::lab() || DataManager::GetStrValue("tw_flash_partition") != "/boot;" ||
-+	    DataManager::GetIntValue("tw_flash_both_slots") != 0) {
++	const string flash_path = flash_list.substr(0, sep);
++	TWPartition* target = Find_Partition_By_Path(flash_path);
++	if (!target || !target->Can_Flash_Img ||
++	    !j706f::controlledWriteTarget(target->Mount_Point, target->Actual_Block_Device)) {
 +		LOGERR("J706F: image operation denied\n");
  		return false;
  	}
@@ -682,20 +769,29 @@ index 2766b4c..c53cdb6 100755
 -	if (flash_part) {
 -		flash_part->Backup_FileName = filename;
 -		if (!flash_part->Flash_Image(&part_settings))
--			return false;
++	const string full_filename = path + "/" + filename;
++	gui_msg("image_flash_start=[IMAGE FLASH STARTED]");
++	gui_msg(Msg("img_to_flash=Image to flash: '{1}'")(full_filename));
++	if (!TWFunc::Path_Exists(full_filename)) {
++		if (!Mount_By_Path(full_filename, true) || !TWFunc::Path_Exists(full_filename)) {
++			gui_msg(Msg(msg::kError, "unable_to_locate=Unable to locate {1}.")(full_filename));
+ 			return false;
 -	} else {
 -		gui_err("invalid_flash=Invalid flash partition specified.");
-+	auto* boot = Find_Partition_By_Path("/boot");
-+	if (!boot || !j706f::stageBoot(path, filename, boot->Actual_Block_Device)) {
-+		LOGERR("J706F: invalid RAM boot candidate\n");
++		}
++	}
++	const auto part_bytes = target->IOCTL_Get_Block_Size();
++	if (!part_bytes ||
++	    !j706f::flashVerifiedImage(target->Mount_Point, target->Actual_Block_Device,
++	                               full_filename, part_bytes)) {
++		LOGERR("J706F: image operation denied\n");
  		return false;
  	}
--	gui_highlight("flash_done=IMAGE FLASH COMPLETED]");
-+	LOGINFO("J706F: staged boot image in RAM only\n");
++	LOGINFO("J706F: flashed verified image to %s\n", target->Mount_Point.c_str());
+ 	gui_highlight("flash_done=IMAGE FLASH COMPLETED]");
  	return true;
  }
- 
-@@ -3292,37 +3326,42 @@ void TWPartitionManager::Override_Active_Slot(const string& Slot) {
+@@ -3292,37 +3387,42 @@ void TWPartitionManager::Override_Active_Slot(const string& Slot) {
  	PartitionManager.Update_System_Details();
  }
  
@@ -743,7 +839,7 @@ index 2766b4c..c53cdb6 100755
  }
  string TWPartitionManager::Get_Active_Slot_Suffix() {
  	if (Active_Slot_Display == "A")
-@@ -3648,12 +3687,14 @@ void TWPartitionManager::Setup_Super_Partition() {
+@@ -3648,12 +3748,14 @@ void TWPartitionManager::Setup_Super_Partition() {
  		list_size--;
  	}
  	superPartition->Backup_Display_Name += ")";
@@ -759,7 +855,7 @@ index 2766b4c..c53cdb6 100755
  	Add_Partition(superPartition);
  	PartitionManager.Output_Partition(superPartition);
  }
-@@ -3703,28 +3744,8 @@ bool TWPartitionManager::Recreate_Logs_Dir() {
+@@ -3703,28 +3805,8 @@ bool TWPartitionManager::Recreate_Logs_Dir() {
  }
  
  void TWPartitionManager::Unlock_Block_Partitions() {
@@ -824,7 +920,7 @@ index 1a404c6..961fcca 100644
  	Update_Log_File();
  
 diff --git a/twrp.cpp b/twrp.cpp
-index eedc581..e1d38c3 100644
+index eedc581..2c35c41 100644
 --- a/twrp.cpp
 +++ b/twrp.cpp
 @@ -16,6 +16,8 @@
@@ -844,13 +940,15 @@ index eedc581..e1d38c3 100644
  #ifdef __ANDROID_API_N__
  #include <android-base/strings.h>
  #else
-@@ -225,7 +228,24 @@ static void process_recovery_mode(twrpAdbBuFifo* adb_bu_fifo, bool skip_decrypti
+@@ -225,7 +228,27 @@ static void process_recovery_mode(twrpAdbBuFifo* adb_bu_fifo, bool skip_decrypti
  #ifdef TW_INCLUDE_CRYPTO
  	android::keystore::copySqliteDb();
  #endif
 +	int j706f_pwtype = 0;
 +	bool j706f_unlocked = false;
++	bool j706f_prepared = false;
 +	if (!skip_decryption && j706f::prepareReadOnlyData(j706f_pwtype, j706f_unlocked)) {
++		j706f_prepared = true;
 +		DataManager::SetValue(TW_IS_FBE, 1);
 +		if (j706f_unlocked) {
 +			DataManager::SetValue(TW_IS_ENCRYPTED, 0);
@@ -863,13 +961,14 @@ index eedc581..e1d38c3 100644
 +		}
 +	}
  	Decrypt_Page(skip_decryption, datamedia);
-+	if (DataManager::GetIntValue(TW_IS_ENCRYPTED) != 0) {
++	if (DataManager::GetIntValue(TW_IS_ENCRYPTED) != 0 ||
++	    (j706f_prepared && DataManager::GetIntValue(TW_IS_DECRYPTED) == 0)) {
 +		j706f::lockReadOnlyData();
 +	}
  
  	// Check for and load custom theme if present
  	TWFunc::check_selinux_support();
-@@ -378,6 +398,34 @@ int main(int argc, char **argv) {
+@@ -378,6 +401,34 @@ int main(int argc, char **argv) {
  	property_set("ro.twrp.target.devices", TARGET_OTA_ASSERT_DEVICE);
  #endif
  

@@ -117,6 +117,7 @@ int main() {
     kmPlain.back() ^= 0xFF;  // tamper GCM tag
     SecretBuf tamperedOut;
     assert(!decryptIntermediateGcm(appId, kmPlain, tamperedOut));
+    assert(tamperedOut.bytes.empty());
 
     // 7. CE secret derivation (v2 SHA-512 & v3 SP800-108)
     SecretBuf ce2, ce3;
@@ -142,6 +143,22 @@ int main() {
     assert(kwPlain.bytes.size() == 32 && memcmp(kwPlain.bytes.data(), secretIn, 32) == 0);
     wrappedCt.back() ^= 0x01;
     assert(!decryptWithoutKeymaster(ksAppId, wrappedCt, kwBad));
+    assert(kwBad.bytes.empty());
+
+    // 9. SecretBuf::clear wipes the backing bytes before clearing the size.
+    SecretBuf wipe;
+    wipe.bytes.assign(64, 0xA5);
+    const uint8_t* wipedPtr = wipe.bytes.data();
+    const size_t wipedLen = wipe.bytes.size();
+    wipe.clear();
+    assert(wipe.bytes.empty());
+    assert(wipe.bytes.capacity() >= wipedLen);
+    for (size_t i = 0; i < wipedLen; ++i) assert(wipedPtr[i] == 0);
+
+    // 10. personalizedHash512 produces a full SHA-512 output.
+    const auto digest = personalizedHash512("application-id", appId.data(), appId.size());
+    assert(digest.size() == SHA512_DIGEST_LENGTH);
+    assert(keyHash.size() == SHA512_DIGEST_LENGTH);
     return 0;
 }
 """

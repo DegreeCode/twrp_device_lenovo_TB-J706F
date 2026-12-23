@@ -6,9 +6,9 @@ product     /product     ext4 ro,noload wait,logical,slotselect,backup=0,wipeing
 vendor      /vendor      ext4 ro,noload wait,logical,slotselect,backup=0,wipeingui=0,canbewiped=0
 
 # Resolve unsuffixed names at runtime. Permit backups but keep flashing disabled.
-/boot          emmc /dev/block/by-name/boot          flags=slotselect;flashimg=0;backup=1
-/recovery      emmc /dev/block/by-name/recovery      flags=slotselect;flashimg=0;backup=1
-/dtbo          emmc /dev/block/by-name/dtbo          flags=slotselect;flashimg=0;backup=1
+/boot          emmc /dev/block/by-name/boot          flags=slotselect;flashimg=1;backup=1
+/recovery      emmc /dev/block/by-name/recovery      flags=slotselect;flashimg=1;backup=1
+/dtbo          emmc /dev/block/by-name/dtbo          flags=slotselect;flashimg=1;backup=1
 /vbmeta        emmc /dev/block/by-name/vbmeta        flags=slotselect;flashimg=0;backup=1
 /vbmeta_system emmc /dev/block/by-name/vbmeta_system flags=slotselect;flashimg=0;backup=1
 
