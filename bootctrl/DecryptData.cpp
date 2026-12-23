@@ -264,15 +264,14 @@ static bool decryptKeyDir(const sp<IKeymasterDevice>& km,
                           const uint8_t* secret,
                           size_t secretLen,
                           j706f::SecretBuf& plaintextOut) {
-    std::string version, blobStr, cipherStr;
+    std::string version, cipherStr;
     if (!android::base::ReadFileToString(dir + "/version", &version) || version != "1") {
         fprintf(stderr, "J706F: invalid version in %s\n", dir.c_str());
         return false;
     }
-    if (!android::base::ReadFileToString(dir + "/keymaster_key_blob", &blobStr) ||
-        !android::base::ReadFileToString(dir + "/encrypted_key", &cipherStr) ||
+    if (!android::base::ReadFileToString(dir + "/encrypted_key", &cipherStr) ||
         cipherStr.size() <= kGcmNonceBytes + kGcmMacBytes) {
-        fprintf(stderr, "J706F: missing or malformed key files in %s\n", dir.c_str());
+        fprintf(stderr, "J706F: missing or malformed encrypted_key in %s\n", dir.c_str());
         return false;
     }
 
@@ -285,6 +284,17 @@ static bool decryptKeyDir(const sp<IKeymasterDevice>& km,
     }
     if (secret && secretLen > 0) {
         appId.bytes.insert(appId.bytes.end(), secret, secret + secretLen);
+        if (!j706f::decryptWithoutKeymaster(appId.bytes, cipherStr, plaintextOut)) {
+            fprintf(stderr, "J706F: software AES-GCM unwrap failed for %s\n", dir.c_str());
+            return false;
+        }
+        return true;
+    }
+
+    std::string blobStr;
+    if (!android::base::ReadFileToString(dir + "/keymaster_key_blob", &blobStr)) {
+        fprintf(stderr, "J706F: missing keymaster_key_blob in %s\n", dir.c_str());
+        return false;
     }
 
     hidl_vec<uint8_t> keyBlob(blobStr.size());
@@ -555,7 +565,7 @@ static bool unlockCeWithCredential(const sp<IKeymasterDevice>& km,
     }
 
     j706f::SecretBuf gkToken;
-    gkToken.bytes = j706f::personalizedHash512("user-gatekeeper-auth",
+    gkToken.bytes = j706f::personalizedHash512("user-gk-authentication",
                                                pwToken.bytes.data(), pwToken.bytes.size());
 
     hidl_vec<uint8_t> enrolledHandle(pwd.handle.size());
@@ -601,12 +611,15 @@ static bool unlockCeWithCredential(const sp<IKeymasterDevice>& km,
     while (padded.size() < 16) padded.insert(padded.begin(), '0');
     std::string ksFileRaw;
     bool loadedKs = false;
-    for (const std::string& h : {handle, padded}) {
-        const std::string path = "/data/misc/keystore/user_0/1000_USRSKEY_synthetic_password_" + h;
-        if (android::base::ReadFileToString(path, &ksFileRaw)) {
-            loadedKs = true;
-            break;
+    for (const char* prefix : {"1000_USRPKEY_synthetic_password_", "1000_USRSKEY_synthetic_password_"}) {
+        for (const std::string& h : {handle, padded}) {
+            const std::string path = std::string("/data/misc/keystore/user_0/") + prefix + h;
+            if (android::base::ReadFileToString(path, &ksFileRaw)) {
+                loadedKs = true;
+                break;
+            }
         }
+        if (loadedKs) break;
     }
     std::vector<uint8_t> spKmBlob;
     if (!loadedKs || !j706f::parseLegacyKeystoreBlob(ksFileRaw, spKmBlob)) {

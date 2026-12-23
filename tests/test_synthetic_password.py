@@ -122,6 +122,26 @@ int main() {
     SecretBuf ce2, ce3;
     assert(deriveCeSecret(2, secretOut.bytes, ce2) && ce2.bytes.size() == 64);
     assert(deriveCeSecret(3, secretOut.bytes, ce3) && ce3.bytes.size() == 32);
+
+    // 8. Software KeyStorage decryptWithoutKeymaster round-trip + tamper rejection
+    std::vector<uint8_t> ksAppId(96, 0x55);
+    auto kwKey = personalizedHash512("Android key wrapping key generation SHA512",
+                                     ksAppId.data(), ksAppId.size());
+    std::string wrappedCt(12 + 32 + 16, '\0');
+    memcpy(wrappedCt.data(), iv, 12);
+    EVP_CIPHER_CTX* kctx = EVP_CIPHER_CTX_new();
+    len = 0; flen = 0;
+    assert(EVP_EncryptInit_ex(kctx, EVP_aes_256_gcm(), nullptr, kwKey.data(), iv) == 1);
+    assert(EVP_EncryptUpdate(kctx, reinterpret_cast<uint8_t*>(wrappedCt.data()) + 12, &len, secretIn, 32) == 1);
+    assert(EVP_EncryptFinal_ex(kctx, reinterpret_cast<uint8_t*>(wrappedCt.data()) + 12 + len, &flen) == 1);
+    assert(EVP_CIPHER_CTX_ctrl(kctx, EVP_CTRL_GCM_GET_TAG, 16, reinterpret_cast<uint8_t*>(wrappedCt.data()) + 12 + 32) == 1);
+    EVP_CIPHER_CTX_free(kctx);
+
+    SecretBuf kwPlain, kwBad;
+    assert(decryptWithoutKeymaster(ksAppId, wrappedCt, kwPlain));
+    assert(kwPlain.bytes.size() == 32 && memcmp(kwPlain.bytes.data(), secretIn, 32) == 0);
+    wrappedCt.back() ^= 0x01;
+    assert(!decryptWithoutKeymaster(ksAppId, wrappedCt, kwBad));
     return 0;
 }
 """

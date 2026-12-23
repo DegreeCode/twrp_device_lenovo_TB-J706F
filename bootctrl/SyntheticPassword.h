@@ -246,4 +246,31 @@ inline bool deriveCeSecret(uint8_t spblobVersion,
     return false;
 }
 
+// Decrypt vold KeyStorage encrypted_key when auth.secret is non-empty (no Keymaster blob).
+inline bool decryptWithoutKeymaster(const std::vector<uint8_t>& appId,
+                                    const std::string& ciphertext,
+                                    SecretBuf& plaintextOut) {
+    if (ciphertext.size() <= kGcmNonceSize + kGcmTagSize) return false;
+    SecretBuf keyHash;
+    keyHash.bytes = personalizedHash512(
+        "Android key wrapping key generation SHA512", appId.data(), appId.size());
+    const auto* iv = reinterpret_cast<const uint8_t*>(ciphertext.data());
+    const auto* ct = iv + kGcmNonceSize;
+    const size_t ctLen = ciphertext.size() - kGcmNonceSize - kGcmTagSize;
+    const auto* tag = ct + ctLen;
+
+    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+    if (!ctx) return false;
+    plaintextOut.bytes.assign(ctLen, 0);
+    int outLen = 0, finalLen = 0;
+    bool ok = EVP_DecryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, keyHash.bytes.data(), iv) == 1 &&
+              EVP_DecryptUpdate(ctx, plaintextOut.bytes.data(), &outLen, ct, static_cast<int>(ctLen)) == 1 &&
+              EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, kGcmTagSize, const_cast<uint8_t*>(tag)) == 1 &&
+              EVP_DecryptFinal_ex(ctx, plaintextOut.bytes.data() + outLen, &finalLen) == 1 &&
+              static_cast<size_t>(outLen + finalLen) == ctLen;
+    EVP_CIPHER_CTX_free(ctx);
+    if (!ok) plaintextOut.bytes.clear();
+    return ok;
+}
+
 }  // namespace j706f
