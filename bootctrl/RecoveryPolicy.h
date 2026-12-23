@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cerrno>
 #include <fcntl.h>
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
@@ -547,9 +548,53 @@ inline bool decryptReadOnlyData(const std::string& password) {
     return runDataHelper("ce-stdin", &password) == 0;
 }
 
+inline bool isPathMounted(const std::string& mountPoint) {
+    if (mountPoint.empty()) return false;
+    int fd = open("/proc/mounts", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    std::string contents;
+    char buf[4096];
+    for (;;) {
+        const ssize_t n = TEMP_FAILURE_RETRY(read(fd, buf, sizeof(buf)));
+        if (n < 0) {
+            close(fd);
+            return false;
+        }
+        if (n == 0) break;
+        contents.append(buf, static_cast<size_t>(n));
+        if (contents.size() > 16 * 1024 * 1024) {
+            close(fd);
+            return false;
+        }
+    }
+    close(fd);
+    size_t start = 0;
+    while (start < contents.size()) {
+        size_t end = contents.find('\n', start);
+        if (end == std::string::npos) end = contents.size();
+        size_t pos = start;
+        while (pos < end && (contents[pos] == ' ' || contents[pos] == '\t')) ++pos;
+        while (pos < end && contents[pos] != ' ' && contents[pos] != '\t') ++pos;
+        while (pos < end && (contents[pos] == ' ' || contents[pos] == '\t')) ++pos;
+        const size_t secondStart = pos;
+        while (pos < end && contents[pos] != ' ' && contents[pos] != '\t') ++pos;
+        if (pos > secondStart &&
+            contents.compare(secondStart, pos - secondStart, mountPoint) == 0) {
+            return true;
+        }
+        start = end + 1;
+    }
+    return false;
+}
+
+inline bool lockReadOnlyDataStrict() {
+    if (lab()) return false;
+    return runDataHelper("lock") == 0 && !isPathMounted("/data") &&
+           !isPathMounted("/sdcard");
+}
+
 inline void lockReadOnlyData() {
-    if (lab()) return;
-    (void)runDataHelper("lock");
+    (void)lockReadOnlyDataStrict();
 }
 
 inline bool isReadOnlyInternalMedia() {

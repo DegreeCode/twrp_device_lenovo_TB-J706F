@@ -401,6 +401,15 @@ def check(args, tmp):
                        "system/etc/j706f-data.sh"):
             require(b'j706f-profile' in files[script],
                     'missing profile tool in ' + script)
+    if beta6 >= 3:
+        tools += ("j706f-wipe",)
+        require(b'wipe_policy=ok' in files['system/bin/j706f-wipe'],
+                'missing wipe policy tool marker')
+        require(b'J706F: wipe blocked on protected partition' in recovery and
+                b'J706F: wipe path blocked by protection policy' in recovery and
+                b'J706F: controlled factory reset' in recovery and
+                b'J706F: controlled format data' in recovery,
+                'missing controlled wipe/format policy')
     check_dependencies(files, tmp / 'elf', tools, extra_paths)
     props = files['prop.default']
     require(b'ro.product.vendor.device=J706F\n' in props, 'device')
@@ -425,7 +434,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5', 'beta1-6', 'beta1-7', 'beta1-8', 'beta1-9', 'beta1-10', 'beta1-11', 'beta2-1', 'beta2-2', 'beta2-3', 'beta2-4', 'beta2-5', 'beta2-6', 'beta2-7', 'beta2-8', 'beta2-9', 'beta2-10', 'beta3-1', 'beta3-2', 'beta3-3', 'beta3-4', 'beta3-5', 'beta3-6', 'beta3-7', 'beta3-8', 'beta3-9', 'beta3-10', 'beta3-11', 'beta3-13', 'beta3-14', 'beta4-1', 'beta4-2', 'beta4-3', 'beta4-4', 'beta5-1', 'beta5-2', 'beta6-1', 'beta6-2'], default='beta6-2')
+    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5', 'beta1-6', 'beta1-7', 'beta1-8', 'beta1-9', 'beta1-10', 'beta1-11', 'beta2-1', 'beta2-2', 'beta2-3', 'beta2-4', 'beta2-5', 'beta2-6', 'beta2-7', 'beta2-8', 'beta2-9', 'beta2-10', 'beta3-1', 'beta3-2', 'beta3-3', 'beta3-4', 'beta3-5', 'beta3-6', 'beta3-7', 'beta3-8', 'beta3-9', 'beta3-10', 'beta3-11', 'beta3-13', 'beta3-14', 'beta4-1', 'beta4-2', 'beta4-3', 'beta4-4', 'beta5-1', 'beta5-2', 'beta6-1', 'beta6-2', 'beta6-3'], default='beta6-3')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:

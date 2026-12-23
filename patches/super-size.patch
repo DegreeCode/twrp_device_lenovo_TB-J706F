@@ -161,7 +161,7 @@ index c2ff0fe..546edc0 100755
  				PartitionManager.Update_System_Details();
  				sideload = 1; // Causes device to go to the home screen afterwards
 diff --git a/partition.cpp b/partition.cpp
-index 184cb16..a4b9ddb 100755
+index 184cb16..5c7d397 100755
 --- a/partition.cpp
 +++ b/partition.cpp
 @@ -41,6 +41,7 @@
@@ -210,16 +210,32 @@ index 184cb16..a4b9ddb 100755
  				if (Display_Error)
  					gui_msg(Msg(msg::kError, "fail_mount=Failed to mount '{1}' ({2})")(Mount_Point)(strerror(errno)));
  				else
-@@ -1796,6 +1805,8 @@ bool TWPartition::BlkDiscard() {
+@@ -1789,6 +1798,10 @@ bool TWPartition::ReMount_RW(bool Display_Error) {
+ }
+ 
+ bool TWPartition::BlkDiscard() {
++	if (j706f::permanentProtectedBlock(Actual_Block_Device) || j706f::privateBlock(Actual_Block_Device)) {
++		LOGERR("J706F: discard blocked on protected partition\n");
++		return false;
++	}
+ 	string cmd;
+ 	LOGINFO("Perform BLKDISCARD on block device %s\n", Actual_Block_Device.c_str());
+ 	cmd = "/system/bin/toybox blkdiscard " + Actual_Block_Device;
+@@ -1796,6 +1809,13 @@ bool TWPartition::BlkDiscard() {
  }
  
  bool TWPartition::Wipe(string New_File_System) {
-+	if (j706f::privateMount(Mount_Point) || j706f::privateBlock(Primary_Block_Device) ||
-+	    j706f::privateBlock(Actual_Block_Device)) return false;
++	if (j706f::permanentProtectedBlock(Mount_Point) || j706f::permanentProtectedBlock(Primary_Block_Device) ||
++	    j706f::permanentProtectedBlock(Actual_Block_Device) || j706f::permanentProtectedBlock(Alternate_Block_Device) ||
++	    j706f::privateMount(Mount_Point) || j706f::privateBlock(Primary_Block_Device) ||
++	    j706f::privateBlock(Actual_Block_Device) || j706f::privateBlock(Alternate_Block_Device)) {
++		LOGERR("J706F: wipe blocked on protected partition\n");
++		return false;
++	}
  	bool wiped = false, update_crypt = false, recreate_media = true;
  	int check;
  
-@@ -2098,6 +2109,14 @@ bool TWPartition::Backup(PartitionSettings *part_settings, pid_t *tar_fork_pid)
+@@ -2098,6 +2118,14 @@ bool TWPartition::Backup(PartitionSettings *part_settings, pid_t *tar_fork_pid)
  }
  
  bool TWPartition::Restore(PartitionSettings *part_settings) {
@@ -234,7 +250,23 @@ index 184cb16..a4b9ddb 100755
  	TWFunc::GUI_Operation_Text(TW_RESTORE_TEXT, Display_Name, gui_parse_text("{@restoring_hdr}"));
  	LOGINFO("Restore filename is: %s/%s\n", part_settings->Backup_Folder.c_str(), Backup_FileName.c_str());
  
-@@ -2804,7 +2823,11 @@ bool TWPartition::Raw_Read_Write(PartitionSettings *part_settings) {
+@@ -2154,6 +2182,15 @@ bool TWPartition::Decrypt(string Password) {
+ }
+ 
+ bool TWPartition::Wipe_Encryption() {
++	if (j706f::permanentProtectedBlock(Mount_Point) || j706f::permanentProtectedBlock(Primary_Block_Device) ||
++	    j706f::permanentProtectedBlock(Actual_Block_Device) || j706f::permanentProtectedBlock(Alternate_Block_Device) ||
++	    j706f::privateBlock(Mount_Point) || j706f::privateBlock(Primary_Block_Device) ||
++	    j706f::privateBlock(Actual_Block_Device) || j706f::privateBlock(Alternate_Block_Device) ||
++	    j706f::privateMount(Mount_Point) || j706f::privateMount(Primary_Block_Device) ||
++	    j706f::privateMount(Actual_Block_Device) || j706f::privateMount(Alternate_Block_Device)) {
++		LOGERR("J706F: format encryption blocked on protected partition\n");
++		return false;
++	}
+ 	bool Save_Data_Media = Has_Data_Media;
+ 	bool ret = false;
+ 	BasePartition* base_partition = make_partition();
+@@ -2804,7 +2841,11 @@ bool TWPartition::Raw_Read_Write(PartitionSettings *part_settings) {
  	bool ret = false;
  	void* buffer = NULL;
  	unsigned long long backedup_size = 0;
@@ -247,7 +279,7 @@ index 184cb16..a4b9ddb 100755
  
  	if (part_settings->PM_Method == PM_BACKUP) {
  		srcfn = Actual_Block_Device;
-@@ -2815,25 +2838,59 @@ bool TWPartition::Raw_Read_Write(PartitionSettings *part_settings) {
+@@ -2815,25 +2856,59 @@ bool TWPartition::Raw_Read_Write(PartitionSettings *part_settings) {
  		}
  	}
  	else {
@@ -317,7 +349,7 @@ index 184cb16..a4b9ddb 100755
  	if (dest_fd < 0) {
  		gui_msg(Msg(msg::kError, "error_opening_strerr=Error opening: '{1}' ({2})")(destfn.c_str())(strerror(errno)));
  		goto exit;
-@@ -2879,21 +2936,42 @@ bool TWPartition::Raw_Read_Write(PartitionSettings *part_settings) {
+@@ -2879,21 +2954,42 @@ bool TWPartition::Raw_Read_Write(PartitionSettings *part_settings) {
  	}
  	if (part_settings->progress)
  		part_settings->progress->UpdateDisplayDetails(true);
@@ -370,7 +402,7 @@ index 184cb16..a4b9ddb 100755
  	return ret;
  }
  
-@@ -3296,44 +3374,8 @@ uint64_t TWPartition::Get_Max_FileSize() {
+@@ -3296,44 +3392,8 @@ uint64_t TWPartition::Get_Max_FileSize() {
  	return maxFileSize - 1;
  }
  
@@ -418,18 +450,19 @@ index 184cb16..a4b9ddb 100755
  }
  
 diff --git a/partitionmanager.cpp b/partitionmanager.cpp
-index 2766b4c..9217bac 100755
+index 2766b4c..edf4bb7 100755
 --- a/partitionmanager.cpp
 +++ b/partitionmanager.cpp
-@@ -62,6 +62,7 @@
+@@ -62,6 +62,8 @@
  #include "variables.h"
  #include "twcommon.h"
  #include "partitions.hpp"
 +#include "RecoveryPolicy.h"
++#include "WipePolicy.h"
  #include "data.hpp"
  #include "startupArgs.hpp"
  #include "twrp-functions.hpp"
-@@ -263,7 +264,47 @@ void inline Process_Keymaster_Version(TWPartition *ven, bool Display_Error) {
+@@ -263,7 +265,47 @@ void inline Process_Keymaster_Version(TWPartition *ven, bool Display_Error) {
  	android::base::SetProperty(TW_KEYMASTER_VERSION_PROP, version.c_str());
  }
  
@@ -477,7 +510,7 @@ index 2766b4c..9217bac 100755
  	FILE *fstabFile;
  	char fstab_line[MAX_FSTAB_LINE_LENGTH];
  	bool parse_userdata = false;
-@@ -956,6 +997,14 @@ bool TWPartitionManager::Backup_Partition(PartitionSettings *part_settings) {
+@@ -956,6 +998,14 @@ bool TWPartitionManager::Backup_Partition(PartitionSettings *part_settings) {
  		if (!part_settings->adbbackup && part_settings->generate_digest) {
  			if (!twrpDigestDriver::Make_Digest(Full_Filename))
  				goto backup_error;
@@ -492,7 +525,7 @@ index 2766b4c..9217bac 100755
  		}
  
  		if (part_settings->Part->Has_SubPartition) {
-@@ -1068,7 +1117,7 @@ int TWPartitionManager::Cancel_Backup() {
+@@ -1068,7 +1118,7 @@ int TWPartitionManager::Cancel_Backup() {
  
  int TWPartitionManager::Run_Backup(bool adbbackup) {
  	PartitionSettings part_settings;
@@ -501,7 +534,7 @@ index 2766b4c..9217bac 100755
  	string Backup_Name, Backup_List, backup_path;
  	unsigned long long total_bytes = 0, free_space = 0;
  	TWPartition* storage = NULL;
-@@ -1095,11 +1144,10 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
+@@ -1095,11 +1145,10 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
  	if (!Mount_Current_Storage(true))
  		return false;
  
@@ -517,7 +550,7 @@ index 2766b4c..9217bac 100755
  
  	DataManager::GetValue(TW_BACKUPS_FOLDER_VAR, part_settings.Backup_Folder);
  	DataManager::GetValue(TW_BACKUP_NAME, Backup_Name);
-@@ -1181,7 +1229,7 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
+@@ -1181,7 +1230,7 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
  		disable_free_space_check = true;
  
  	if (!disable_free_space_check) {
@@ -526,7 +559,7 @@ index 2766b4c..9217bac 100755
  			// We require an extra 32MB just in case
  			gui_err("no_space=Not enough free space on storage.");
  			return false;
-@@ -1205,13 +1253,22 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
+@@ -1205,13 +1254,22 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
  		}
  	}
  
@@ -550,7 +583,7 @@ index 2766b4c..9217bac 100755
  		backup_path = Backup_List.substr(start_pos, end_pos - start_pos);
  		part_settings.Part = Find_Partition_By_Path(backup_path);
  		if (part_settings.Part != NULL) {
-@@ -1224,6 +1281,11 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
+@@ -1224,6 +1282,11 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
  		end_pos = Backup_List.find(";", start_pos);
  	}
  
@@ -562,7 +595,7 @@ index 2766b4c..9217bac 100755
  	// Average BPS
  	if (part_settings.img_time == 0)
  		part_settings.img_time = 1;
-@@ -1346,9 +1408,25 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
+@@ -1346,9 +1409,25 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
  	gui_msg("restore_started=[RESTORE STARTED]");
  	gui_msg(Msg("restore_folder=Restore folder: '{1}'")(Restore_Name));
  
@@ -590,7 +623,7 @@ index 2766b4c..9217bac 100755
  	DataManager::GetValue(TW_SKIP_DIGEST_CHECK_VAR, check_digest);
  	if (check_digest > 0) {
  		// Check Digest files first before restoring to ensure that all of them match before starting a restore
-@@ -1359,6 +1437,33 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
+@@ -1359,6 +1438,33 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
  	}
  	gui_msg("calc_restore=Calculating restore details...");
  	DataManager::GetValue("tw_restore_selected", Restore_List);
@@ -624,7 +657,7 @@ index 2766b4c..9217bac 100755
  
  	if (!Restore_List.empty()) {
  		end_pos = Restore_List.find(";", start_pos);
-@@ -1372,12 +1477,28 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
+@@ -1372,12 +1478,28 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
  				}
  
  				string Full_Filename = part_settings.Backup_Folder + "/" + part_settings.Part->Backup_FileName;
@@ -654,7 +687,115 @@ index 2766b4c..9217bac 100755
  					return false;
  				part_settings.partition_count++;
  				part_settings.total_restore_size += part_settings.Part->Get_Restore_Size(&part_settings);
-@@ -2221,7 +2342,12 @@ int TWPartitionManager::Decrypt_Device(string Password, int user_id) {
+@@ -1576,6 +1698,12 @@ int TWPartitionManager::Wipe_By_Path(string Path) {
+ 	bool found = false;
+ 	string Local_Path = TWFunc::Get_Root_Path(Path);
+ 
++	if (j706f::permanentProtectedBlock(Path) || j706f::permanentProtectedBlock(Local_Path) ||
++	    j706f::privateBlock(Path) || j706f::privateMount(Local_Path)) {
++		LOGERR("J706F: wipe path blocked by protection policy\n");
++		return false;
++	}
++
+ 	if (Local_Path == "/system")
+ 		Local_Path = Get_Android_Root_Path();
+ 	if (Path == "/cache") {
+@@ -1621,6 +1749,12 @@ int TWPartitionManager::Wipe_By_Path(string Path, string New_File_System) {
+ 	bool found = false;
+ 	string Local_Path = TWFunc::Get_Root_Path(Path);
+ 
++	if (j706f::permanentProtectedBlock(Path) || j706f::permanentProtectedBlock(Local_Path) ||
++	    j706f::privateBlock(Path) || j706f::privateMount(Local_Path)) {
++		LOGERR("J706F: wipe path blocked by protection policy\n");
++		return false;
++	}
++
+ 	// Iterate through all partitions
+ 	for (iter = Partitions.begin(); iter != Partitions.end(); iter++) {
+ 		if ((*iter)->Mount_Point == Local_Path || (!(*iter)->Symlink_Mount_Point.empty() && (*iter)->Symlink_Mount_Point == Local_Path)) {
+@@ -1641,29 +1775,17 @@ int TWPartitionManager::Wipe_By_Path(string Path, string New_File_System) {
+ }
+ 
+ int TWPartitionManager::Factory_Reset(void) {
+-	std::vector<TWPartition*>::iterator iter;
+-	int ret = true;
+-
+-	for (iter = Partitions.begin(); iter != Partitions.end(); iter++) {
+-		if ((*iter)->Wipe_During_Factory_Reset && (*iter)->Is_Present) {
+-#ifdef TW_OEM_BUILD
+-			if ((*iter)->Mount_Point == "/data") {
+-				if (!(*iter)->Wipe_Encryption())
+-					ret = false;
+-			} else {
+-#endif
+-				if (!(*iter)->Wipe())
+-					ret = false;
+-#ifdef TW_OEM_BUILD
+-			}
+-#endif
+-		} else if ((*iter)->Has_Android_Secure) {
+-			if (!(*iter)->Wipe_AndSec())
+-				ret = false;
+-		}
++	if (j706f::lab()) {
++		LOGERR("J706F: controlled factory reset denied in lab\n");
++		return false;
+ 	}
+-	TWFunc::check_and_run_script("/system/bin/factoryreset.sh", "Factory Reset Script");
+-	return ret;
++	std::string err;
++	if (!j706f::controlledFactoryReset(&err)) {
++		LOGERR("J706F: controlled factory reset failed: %s\n", err.c_str());
++		return false;
++	}
++	LOGINFO("J706F: controlled factory reset completed\n");
++	return true;
+ }
+ 
+ int TWPartitionManager::Wipe_Dalvik_Cache(void) {
+@@ -1760,32 +1882,17 @@ int TWPartitionManager::Wipe_Android_Secure(void) {
+ }
+ 
+ int TWPartitionManager::Format_Data(void) {
+-	TWPartition* dat = Find_Partition_By_Path("/data");
+-	TWPartition* metadata = Find_Partition_By_Path("/metadata");
+-	int ret = false;
+-	if (metadata != NULL)
+-		metadata->UnMount(false);
+-
+-	if (dat != NULL) {
+-		if (android::base::GetBoolProperty("ro.virtual_ab.enabled", false)) {
+-#ifndef TW_EXCLUDE_APEX
+-			twrpApex apex;
+-			apex.Unmount();
+-#endif
+-			if (metadata != NULL)
+-				metadata->Mount(true);
+-			if (!Check_Pending_Merges())
+-				return false;
+-		}
+-		ret = dat->Wipe_Encryption();
+-		if (ret)
+-			TWFunc::check_and_run_script("/system/bin/formatdata.sh", "Format Data Script");
+-		return ret;
+-	} else {
+-		gui_msg(Msg(msg::kError, "unable_to_locate=Unable to locate {1}.")("/data"));
++	if (j706f::lab()) {
++		LOGERR("J706F: controlled format data denied in lab\n");
+ 		return false;
+ 	}
+-	return false;
++	std::string err;
++	if (!j706f::controlledFormatData(&err)) {
++		LOGERR("J706F: controlled format data failed: %s\n", err.c_str());
++		return false;
++	}
++	LOGINFO("J706F: controlled format data completed\n");
++	return true;
+ }
+ 
+ int TWPartitionManager::Wipe_Media_From_Data(void) {
+@@ -2221,7 +2328,12 @@ int TWPartitionManager::Decrypt_Device(string Password, int user_id) {
  	}
  	return 0;
  #else
@@ -668,7 +809,7 @@ index 2766b4c..9217bac 100755
  	return -1;
  #endif
  	return 1;
-@@ -2832,6 +2958,16 @@ void TWPartitionManager::Add_All_MTP_Storage(void) {
+@@ -2832,6 +2944,16 @@ void TWPartitionManager::Add_All_MTP_Storage(void) {
  		if ((*iter)->Is_Storage && (*iter)->Is_Present && (*iter)->Mount(false))
  			Add_Remove_MTP_Storage((*iter), MTP_MESSAGE_ADD_STORAGE);
  	}
@@ -685,7 +826,7 @@ index 2766b4c..9217bac 100755
  #else
  	return;
  #endif
-@@ -2996,84 +3132,53 @@ bool TWPartitionManager::Remove_MTP_Storage(unsigned int Storage_ID) {
+@@ -2996,84 +3118,53 @@ bool TWPartitionManager::Remove_MTP_Storage(unsigned int Storage_ID) {
  }
  
  bool TWPartitionManager::Flash_Image(string& path, string& filename) {
@@ -806,7 +947,7 @@ index 2766b4c..9217bac 100755
  	gui_highlight("flash_done=IMAGE FLASH COMPLETED]");
  	return true;
  }
-@@ -3292,37 +3397,42 @@ void TWPartitionManager::Override_Active_Slot(const string& Slot) {
+@@ -3292,37 +3383,42 @@ void TWPartitionManager::Override_Active_Slot(const string& Slot) {
  	PartitionManager.Update_System_Details();
  }
  
@@ -854,7 +995,7 @@ index 2766b4c..9217bac 100755
  }
  string TWPartitionManager::Get_Active_Slot_Suffix() {
  	if (Active_Slot_Display == "A")
-@@ -3648,12 +3758,14 @@ void TWPartitionManager::Setup_Super_Partition() {
+@@ -3648,12 +3744,14 @@ void TWPartitionManager::Setup_Super_Partition() {
  		list_size--;
  	}
  	superPartition->Backup_Display_Name += ")";
@@ -870,7 +1011,7 @@ index 2766b4c..9217bac 100755
  	Add_Partition(superPartition);
  	PartitionManager.Output_Partition(superPartition);
  }
-@@ -3703,28 +3815,8 @@ bool TWPartitionManager::Recreate_Logs_Dir() {
+@@ -3703,28 +3801,8 @@ bool TWPartitionManager::Recreate_Logs_Dir() {
  }
  
  void TWPartitionManager::Unlock_Block_Partitions() {
