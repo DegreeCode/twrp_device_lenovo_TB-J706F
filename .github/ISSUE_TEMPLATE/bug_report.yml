@@ -1,0 +1,87 @@
+name: Bug Report
+description: Report a bug, boot failure, decryption issue, or policy regression on TB-J706F.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue!
+        **Privacy & Safety Notice:** Never attach device serial numbers, PINs/passwords, Widevine/DRM keys, or dumps of factory partitions (`persist`, `ssd`, `keystore`, `modemst1`, `modemst2`, `fsg`, `fsc`, `devinfo`, `lenovocust`, `lenovoraw`).
+        If you found a vulnerability that bypasses partition protection or risks permanent device damage, please report it privately via the **Security** tab instead of opening a public issue.
+
+  - type: input
+    id: version
+    attributes:
+      label: TWRP Version / Commit
+      description: Release tag, image filename, or commit SHA (e.g., `v1.0` / `3.7.1_12-J706F-v1.0`).
+      placeholder: "v1.0 (twrp-J706F-v1.0.img)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: rom
+    attributes:
+      label: Installed Firmware / ROM
+      description: Which firmware or ROM is currently installed on the device?
+      options:
+        - Stock S630601 ROW (Android 11)
+        - Other ROW Stock Firmware (Android 11)
+        - ZUI 14 (Android 12)
+        - Custom ROM (Android 11 / Keymaster 4.0 HIDL)
+        - Custom ROM (Android 12+ / KeyMint AIDL)
+        - Other (specify below)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: boot_method
+    attributes:
+      label: Boot / Execution Method
+      options:
+        - "Temporary RAM boot (`fastboot boot`)"
+        - "Flashed to `recovery` partition (`fastboot flash recovery`)"
+        - "Host build / unit test (`tests/` or `verify_source.py`)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Bug Description
+      description: Clearly describe what happened and what you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Exact commands or TWRP UI actions to reproduce the issue.
+      placeholder: |
+        1. Boot TWRP via `fastboot boot twrp-J706F-v1.0.img`
+        2. Run ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Logs & Diagnostic Output (Redacted)
+      description: |
+        Paste relevant excerpts from `/tmp/recovery.log`, `dmesg`, or built-in diagnostics (`j706f-profile --check /vendor`, `j706f-bootctl --status`, `j706f-wipe --check-policy`, `j706f-fbe --status`).
+        Redact any serial numbers or personal paths.
+      render: shell
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Pre-Submission Checklist
+      options:
+        - label: My device is a Lenovo Tab P11 Pro (`TB-J706F`, Wi-Fi, Qualcomm SM7150).
+          required: true
+        - label: I checked `README.md` (Known Limitations) and `TODO.md` to confirm this is not an intentional policy block or already tracked limitation.
+          required: true
+        - label: I redacted personal information, serial numbers, and secrets from all logs.
+          required: true

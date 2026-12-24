@@ -1,0 +1,41 @@
+name: Feature Request
+description: Propose a new feature, ROM profile, or enhancement for TB-J706F TWRP.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please check [`TODO.md`](https://github.com/DegreeCode/twrp_device_lenovo_TB-J706F/blob/next/TODO.md) first to see if the feature is already listed as a planned follow-up.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Use Case
+      description: What limitation or workflow are you trying to solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the behavior, CLI/UI flow, or implementation approach you have in mind.
+    validations:
+      required: true
+
+  - type: textarea
+    id: safety_impact
+    attributes:
+      label: Partition Safety Impact
+      description: |
+        Does this feature require write access to any block device or storage mount?
+        Note: The 19 permanent factory/DRM/baseband partitions (`persist`, `ssd`, `keystore`, `modemst1`, `modemst2`, `fsg`, `fsc`, etc.) must always remain read-only (`BLKROSET=1`).
+    validations:
+      required: true
+
+  - type: textarea
+    id: testing
+    attributes:
+      label: Testing Environment (Optional)
+      description: Share whether you have physical hardware/accessories (e.g., microSD, USB-C OTG, stylus, ZUI 14, custom ROM) available to help verify this change.
