@@ -621,7 +621,7 @@ class Beta6MultiRomTest(unittest.TestCase):
         self.assertIn("fail-closed", conf.lower())
 
         board = (ROOT / "BoardConfig.mk").read_text()
-        self.assertRegex(board, r"TW_DEVICE_VERSION := J706F-(?:beta6-[2-9][0-9]*|v[0-9]+\.[0-9]+)\n")
+        self.assertRegex(board, r"TW_DEVICE_VERSION := J706F-(?:beta6-[2-9][0-9]*|v[0-9]+\.[0-9]+(?:\.[0-9]+)?)\n")
         verifier = (ROOT / "verify_source.py").read_text()
         choice_line = next(
             line for line in verifier.splitlines()
@@ -629,7 +629,7 @@ class Beta6MultiRomTest(unittest.TestCase):
         )
         self.assertIn("'beta6-1'", choice_line)
         self.assertIn("'beta6-2'", choice_line)
-        self.assertRegex(choice_line, r"default='(?:beta6-[2-9][0-9]*|v[0-9]+\.[0-9]+)'")
+        self.assertRegex(choice_line, r"default='(?:beta6-[2-9][0-9]*|v[0-9]+\.[0-9]+(?:\.[0-9]+)?)'")
         self.assertIn("if beta6 >= 2:", verifier)
         for token in (
             'tools += ("j706f-profile",)',

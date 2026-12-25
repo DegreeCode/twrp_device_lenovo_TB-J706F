@@ -73,12 +73,20 @@ inline bool containsCI(const std::string& value, const std::string& needle) {
     return toLower(value).find(toLower(needle)) != std::string::npos;
 }
 
+inline constexpr size_t kMaxTextFileBytes = 2 * 1024 * 1024;
+
 inline bool readTextFile(const std::string& path, std::string& out) {
     const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
     struct stat st {};
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
         close(fd);
+        return false;
+    }
+    if (st.st_size < 0 ||
+        static_cast<uint64_t>(st.st_size) > kMaxTextFileBytes) {
+        close(fd);
+        out.clear();
         return false;
     }
     out.clear();
@@ -88,9 +96,15 @@ inline bool readTextFile(const std::string& path, std::string& out) {
         if (n < 0) {
             if (errno == EINTR) continue;
             close(fd);
+            out.clear();
             return false;
         }
         if (n == 0) break;
+        if (out.size() + static_cast<size_t>(n) > kMaxTextFileBytes) {
+            close(fd);
+            out.clear();
+            return false;
+        }
         out.append(buf, static_cast<size_t>(n));
     }
     close(fd);
@@ -437,29 +451,76 @@ inline bool verifyArm64ElfUnderRoot(const std::string& vendor_root,
     if ((st.st_mode & S_IWOTH) != 0) {
         return fail("world-writable file: " + rel_path);
     }
+    if (st.st_size < 64) return fail("short ELF header: " + rel_path);
     const int fd = open(target.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return fail("cannot open file: " + rel_path);
-    unsigned char header[20];
-    ssize_t n = 0;
-    do {
-        n = read(fd, header, sizeof(header));
-    } while (n < 0 && errno == EINTR);
+    unsigned char header[64];
+    size_t got = 0;
+    while (got < sizeof(header)) {
+        const ssize_t n = read(fd, header + got, sizeof(header) - got);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return fail("cannot read ELF header: " + rel_path);
+        }
+        if (n == 0) break;
+        got += static_cast<size_t>(n);
+    }
     close(fd);
-    if (n != static_cast<ssize_t>(sizeof(header))) {
+    if (got != sizeof(header)) {
         return fail("short ELF header: " + rel_path);
     }
     if (header[0] != 0x7f || header[1] != 'E' || header[2] != 'L' ||
         header[3] != 'F') {
         return fail("not an ELF file: " + rel_path);
     }
-    if (header[4] != 2 || header[5] != 1) {
+    if (header[4] != 2 || header[5] != 1 || header[6] != 1) {
         return fail("not a 64-bit little-endian ELF: " + rel_path);
     }
-    const uint16_t machine = static_cast<uint16_t>(
-        static_cast<uint16_t>(header[18]) |
-        (static_cast<uint16_t>(header[19]) << 8));
+    auto u16 = [](const unsigned char* p) {
+        return static_cast<uint16_t>(
+            static_cast<uint16_t>(p[0]) |
+            (static_cast<uint16_t>(p[1]) << 8));
+    };
+    auto u32 = [](const unsigned char* p) {
+        return static_cast<uint32_t>(
+            static_cast<uint32_t>(p[0]) |
+            (static_cast<uint32_t>(p[1]) << 8) |
+            (static_cast<uint32_t>(p[2]) << 16) |
+            (static_cast<uint32_t>(p[3]) << 24));
+    };
+    auto u64 = [](const unsigned char* p) {
+        uint64_t value = 0;
+        for (int i = 7; i >= 0; --i) {
+            value = (value << 8) | static_cast<uint64_t>(p[i]);
+        }
+        return value;
+    };
+    const uint16_t type = u16(header + 16);
+    const uint16_t machine = u16(header + 18);
+    const uint32_t version = u32(header + 20);
+    const uint64_t phoff = u64(header + 32);
+    const uint16_t phentsize = u16(header + 54);
+    const uint16_t phnum = u16(header + 56);
+    if (type != 2 && type != 3) {
+        return fail("unexpected ELF object type: " + rel_path);
+    }
     if (machine != 0xb7) {
         return fail("not an AArch64 ELF: " + rel_path);
+    }
+    if (version != 1) {
+        return fail("unexpected ELF version: " + rel_path);
+    }
+    if (phnum > 0) {
+        if (phentsize < 56) {
+            return fail("invalid ELF program header size: " + rel_path);
+        }
+        const uint64_t tableBytes =
+            static_cast<uint64_t>(phentsize) * static_cast<uint64_t>(phnum);
+        const uint64_t fileSize = static_cast<uint64_t>(st.st_size);
+        if (phoff > fileSize || tableBytes > fileSize - phoff) {
+            return fail("ELF program headers out of bounds: " + rel_path);
+        }
     }
     return true;
 }

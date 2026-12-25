@@ -6,6 +6,7 @@ umask 077
 REFS=/tmp/j706f-fbe-refs
 LOCK_TYPE=/tmp/j706f-lock-type
 fail() { echo "J706F: $*" >&2; exit 1; }
+is_mounted() { awk -v m="$1" '$2 == m { found=1 } END { exit !found }' /proc/mounts; }
 slot=$(getprop ro.boot.slot_suffix)
 case "$slot" in _a|_b) ;; *) fail 'unsupported slot' ;; esac
 vendor_name="vendor${slot}"
@@ -16,7 +17,7 @@ bind_media_ro() {
         return 1
     fi
     mkdir -p /sdcard || return 1
-    if ! grep -q ' /sdcard ' /proc/mounts; then
+    if ! is_mounted /sdcard; then
         mount --bind /data/media/0 /sdcard || return 1
     fi
     mount -o remount,ro,bind /sdcard || return 1
@@ -36,26 +37,26 @@ bind_media_ro() {
 }
 
 lock_session() {
-    if grep -q ' /sdcard ' /proc/mounts; then
+    if is_mounted /sdcard; then
         umount /sdcard || true
     fi
-    if [ -f "$REFS" ] && grep -q ' /data ' /proc/mounts; then
+    if [ -f "$REFS" ] && is_mounted /data; then
         while IFS= read -r ref; do
             [ -n "$ref" ] || continue
             j706f-decrypt --evict "$ref" || true
         done <"$REFS"
     fi
-    if grep -q ' /data ' /proc/mounts; then
+    if is_mounted /data; then
         umount /data || true
     fi
-    if grep -q ' /data ' /proc/mounts; then
+    if is_mounted /data; then
         data_unmounted=0
     else
         rm -f "$REFS" "$LOCK_TYPE"
         data_unmounted=1
     fi
     sh /system/etc/j706f-security.sh stop || true
-    if grep -q ' /vendor ' /proc/mounts; then
+    if is_mounted /vendor; then
         umount /vendor || true
     fi
     if [ "$data_unmounted" != 1 ]; then
@@ -86,15 +87,15 @@ case "${1:-}" in
         exit 0
         ;;
     status)
-        grep ' /data ' /proc/mounts || echo 'J706F: /data not mounted'
-        grep ' /sdcard ' /proc/mounts || true
+        if is_mounted /data; then awk '$2 == "/data"' /proc/mounts; else echo 'J706F: /data not mounted'; fi
+        if is_mounted /sdcard; then awk '$2 == "/sdcard"' /proc/mounts; fi
         test -f "$REFS" && echo "refs=$(wc -l <"$REFS")" || echo 'refs=0'
         exit 0
         ;;
     ce-stdin)
         test "$(id -u)" = 0 || fail 'requires recovery root'
         test -z "$(getprop ro.boot.j706f_lab)" || fail 'no userdata unlock in the lab'
-        grep -q ' /data ' /proc/mounts || fail '/data is not mounted'
+        is_mounted /data || fail '/data is not mounted'
         ce_out=$(j706f-decrypt --ce-stdin)
         printf '%s\n' "$ce_out"
         ce_ref=$(printf '%s\n' "$ce_out" | sed -n 's/.*ref=\([0-9a-f]*\).*/\1/p')
@@ -118,10 +119,10 @@ test "$(id -u)" = 0 || fail 'requires recovery root'
 test "$(getprop init.svc.recovery)" = running || fail 'recovery inactive'
 test -z "$(getprop ro.boot.j706f_lab)" || fail 'no userdata unlock in the lab'
 test "$(blockdev --getro /dev/block/by-name/userdata)" = 1 || fail 'userdata is not read-only'
-! grep -q ' /data ' /proc/mounts || fail '/data is already mounted'
+! is_mounted /data || fail '/data is already mounted'
 
 trap lock_session EXIT
-if ! grep -q ' /vendor ' /proc/mounts; then
+if ! is_mounted /vendor; then
     mkdir -p /vendor
     mount -t ext4 -o ro,noload "/dev/block/mapper/${vendor_name}" /vendor
 fi

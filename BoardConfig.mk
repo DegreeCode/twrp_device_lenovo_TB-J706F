@@ -45,6 +45,7 @@ TW_THEME := landscape_hdpi
 TW_BRIGHTNESS_PATH := /sys/class/backlight/panel0-backlight/brightness
 TW_MAX_BRIGHTNESS := 255
 TW_DEFAULT_BRIGHTNESS := 200
+TW_CUSTOM_CPU_TEMP_PATH := /sys/class/thermal/thermal_zone26/temp
 TW_EXCLUDE_TWRPAPP := true
 TW_EXCLUDE_DEFAULT_USB_INIT := true
 # Match the two S630601 LP groups on the shared 12 GiB super device.
@@ -61,7 +62,7 @@ TARGET_RECOVERY_DEVICE_MODULES += android.hardware.boot@1.0-impl-j706f
 TW_INCLUDE_LPDUMP := true
 TW_EXCLUDE_LPTOOLS := true
 TW_NO_SCREEN_BLANK := true
-TW_DEVICE_VERSION := J706F-v1.0
+TW_DEVICE_VERSION := J706F-v1.0.1
 # Match S630601 ROW boot header and Keymaster 4.0 OS/patchlevel configuration.
 PLATFORM_VERSION := 11
 PLATFORM_VERSION_LAST_STABLE := $(PLATFORM_VERSION)

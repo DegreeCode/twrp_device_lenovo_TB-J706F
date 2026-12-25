@@ -11,10 +11,57 @@ index 383adca..0d1a35a 100644
  RECOVERY_API_VERSION := 3
  RECOVERY_FSTAB_VERSION := 2
 diff --git a/data.cpp b/data.cpp
-index 0078524..ed6faa7 100644
+index 0078524..c3920a2 100644
 --- a/data.cpp
 +++ b/data.cpp
-@@ -753,7 +753,7 @@ void DataManager::SetDefaultValues()
+@@ -28,6 +28,7 @@
+ #include "variables.h"
+ #include "data.hpp"
+ #include "partitions.hpp"
++#include "ThermalPolicy.h"
+ #include "twrp-functions.hpp"
+ #ifndef TW_NO_SCREEN_TIMEOUT
+ #include "gui/blanktimer.hpp"
+@@ -564,6 +565,18 @@ void DataManager::SetBackupFolder()
+ 	}
+ }
+
++static j706f::CpuThermalMonitor& getJ706FCpuThermalMonitor() {
++	static j706f::CpuThermalMonitor monitor(
++		"/sys/class/thermal",
++#ifdef TW_CUSTOM_CPU_TEMP_PATH
++		EXPAND(TW_CUSTOM_CPU_TEMP_PATH)
++#else
++		""
++#endif
++	);
++	return monitor;
++}
++
+ void DataManager::SetDefaultValues()
+ {
+ 	string str, path;
+@@ -651,16 +664,11 @@ void DataManager::SetDefaultValues()
+ 	printf("TW_NO_CPU_TEMP := true\n");
+ 	mConst.SetValue("tw_no_cpu_temp", "1");
+ #else
+-	string cpu_temp_file;
+-#ifdef TW_CUSTOM_CPU_TEMP_PATH
+-	cpu_temp_file = EXPAND(TW_CUSTOM_CPU_TEMP_PATH);
+-#else
+-	cpu_temp_file = "/sys/class/thermal/thermal_zone0/temp";
+-#endif
+-	if (TWFunc::Path_Exists(cpu_temp_file)) {
++	if (getJ706FCpuThermalMonitor().hasSensor()) {
++		LOGINFO("J706F: CPU thermal sensor ready\n");
+ 		mConst.SetValue("tw_no_cpu_temp", "0");
+ 	} else {
+-		LOGINFO("CPU temperature file '%s' not found, disabling CPU temp.\n", cpu_temp_file.c_str());
++		LOGINFO("J706F: CPU thermal sensor unavailable, disabling CPU temp.\n");
+ 		mConst.SetValue("tw_no_cpu_temp", "1");
+ 	}
+ #endif
+@@ -753,7 +761,7 @@ void DataManager::SetDefaultValues()
  	mPersist.SetValue(TW_DISABLE_FREE_SPACE_VAR, "0");
  	mPersist.SetValue(TW_FORCE_DIGEST_CHECK_VAR, "0");
  	mPersist.SetValue(TW_USE_COMPRESSION_VAR, "0");
@@ -23,7 +70,7 @@ index 0078524..ed6faa7 100644
  	mPersist.SetValue(TW_GUI_SORT_ORDER, "1");
  	mPersist.SetValue(TW_RM_RF_VAR, "0");
  	mPersist.SetValue(TW_SKIP_DIGEST_CHECK_VAR, "0");
-@@ -762,9 +762,9 @@ void DataManager::SetDefaultValues()
+@@ -762,9 +770,9 @@ void DataManager::SetDefaultValues()
  	mPersist.SetValue(TW_SDEXT_SIZE, "0");
  	mPersist.SetValue(TW_SWAP_SIZE, "0");
  	mPersist.SetValue(TW_SDPART_FILE_SYSTEM, "ext3");
@@ -35,6 +82,42 @@ index 0078524..ed6faa7 100644
  	mPersist.SetValue(TW_AUTO_REFLASHTWRP_VAR, "0");
  #ifdef TW_NO_FLASH_CURRENT_TWRP
  	mConst.SetValue("tw_no_flash_current_twrp", "1");
+@@ -1024,32 +1032,9 @@ int DataManager::GetMagicValue(const string& varName, string& value)
+ 		GetValue("tw_no_cpu_temp", tw_no_cpu_temp);
+ 		if (tw_no_cpu_temp == 1) return -1;
+
+-		string cpu_temp_file;
+-		static unsigned long convert_temp = 0;
+-		static time_t cpuSecCheck = 0;
+-		struct timeval curTime;
+-		string results;
+-
+-		gettimeofday(&curTime, NULL);
+-		if (curTime.tv_sec > cpuSecCheck)
+-		{
+-#ifdef TW_CUSTOM_CPU_TEMP_PATH
+-			cpu_temp_file = EXPAND(TW_CUSTOM_CPU_TEMP_PATH);
+-			if (TWFunc::read_file(cpu_temp_file, results) != 0)
+-				return -1;
+-#else
+-			cpu_temp_file = "/sys/class/thermal/thermal_zone0/temp";
+-			if (TWFunc::read_file(cpu_temp_file, results) != 0)
+-				return -1;
+-#endif
+-			convert_temp = strtoul(results.c_str(), NULL, 0) / 1000;
+-			if (convert_temp <= 0)
+-				convert_temp = strtoul(results.c_str(), NULL, 0);
+-			if (convert_temp >= 150)
+-				convert_temp = strtoul(results.c_str(), NULL, 0) / 10;
+-			cpuSecCheck = curTime.tv_sec + 5;
+-		}
+-		value = TWFunc::to_string(convert_temp);
++		int temp_c = 0;
++		if (!getJ706FCpuThermalMonitor().readTempC(temp_c)) return -1;
++		value = std::to_string(temp_c);
+ 		return 0;
+ 	}
+ 	return -1;
 diff --git a/gui/action.cpp b/gui/action.cpp
 index 0d09400..5f106cb 100755
 --- a/gui/action.cpp
@@ -450,7 +533,7 @@ index 184cb16..5c7d397 100755
  }
  
 diff --git a/partitionmanager.cpp b/partitionmanager.cpp
-index 2766b4c..edf4bb7 100755
+index 2766b4c..9fc5855 100755
 --- a/partitionmanager.cpp
 +++ b/partitionmanager.cpp
 @@ -62,6 +62,8 @@
@@ -462,7 +545,7 @@ index 2766b4c..edf4bb7 100755
  #include "data.hpp"
  #include "startupArgs.hpp"
  #include "twrp-functions.hpp"
-@@ -263,7 +265,47 @@ void inline Process_Keymaster_Version(TWPartition *ven, bool Display_Error) {
+@@ -263,7 +265,48 @@ void inline Process_Keymaster_Version(TWPartition *ven, bool Display_Error) {
  	android::base::SetProperty(TW_KEYMASTER_VERSION_PROP, version.c_str());
  }
  
@@ -478,12 +561,13 @@ index 2766b4c..edf4bb7 100755
 +	};
 +	static_assert(sizeof(names) / sizeof(names[0]) == 33, "ROW guard coverage");
 +	std::vector<dev_t> devices;
++	devices.reserve(33);
 +	bool complete = true;
 +	for (const char* name : names) {
 +		const std::string path = std::string("/dev/block/by-name/") + name;
 +		int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
-+		for (int i = 0; fd < 0 && errno == ENOENT && i < 50; ++i) {
-+			usleep(100000);
++		for (int i = 0; fd < 0 && errno == ENOENT && i < 250; ++i) {
++			usleep(20000);
 +			fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
 +		}
 +		struct stat st = {};
@@ -510,7 +594,7 @@ index 2766b4c..edf4bb7 100755
  	FILE *fstabFile;
  	char fstab_line[MAX_FSTAB_LINE_LENGTH];
  	bool parse_userdata = false;
-@@ -956,6 +998,14 @@ bool TWPartitionManager::Backup_Partition(PartitionSettings *part_settings) {
+@@ -956,6 +999,14 @@ bool TWPartitionManager::Backup_Partition(PartitionSettings *part_settings) {
  		if (!part_settings->adbbackup && part_settings->generate_digest) {
  			if (!twrpDigestDriver::Make_Digest(Full_Filename))
  				goto backup_error;
@@ -525,7 +609,7 @@ index 2766b4c..edf4bb7 100755
  		}
  
  		if (part_settings->Part->Has_SubPartition) {
-@@ -1068,7 +1118,7 @@ int TWPartitionManager::Cancel_Backup() {
+@@ -1068,7 +1119,7 @@ int TWPartitionManager::Cancel_Backup() {
  
  int TWPartitionManager::Run_Backup(bool adbbackup) {
  	PartitionSettings part_settings;
@@ -534,7 +618,7 @@ index 2766b4c..edf4bb7 100755
  	string Backup_Name, Backup_List, backup_path;
  	unsigned long long total_bytes = 0, free_space = 0;
  	TWPartition* storage = NULL;
-@@ -1095,11 +1145,10 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
+@@ -1095,11 +1146,10 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
  	if (!Mount_Current_Storage(true))
  		return false;
  
@@ -550,7 +634,7 @@ index 2766b4c..edf4bb7 100755
  
  	DataManager::GetValue(TW_BACKUPS_FOLDER_VAR, part_settings.Backup_Folder);
  	DataManager::GetValue(TW_BACKUP_NAME, Backup_Name);
-@@ -1181,7 +1230,7 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
+@@ -1181,7 +1231,7 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
  		disable_free_space_check = true;
  
  	if (!disable_free_space_check) {
@@ -559,7 +643,7 @@ index 2766b4c..edf4bb7 100755
  			// We require an extra 32MB just in case
  			gui_err("no_space=Not enough free space on storage.");
  			return false;
-@@ -1205,13 +1254,22 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
+@@ -1205,13 +1255,22 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
  		}
  	}
  
@@ -583,7 +667,7 @@ index 2766b4c..edf4bb7 100755
  		backup_path = Backup_List.substr(start_pos, end_pos - start_pos);
  		part_settings.Part = Find_Partition_By_Path(backup_path);
  		if (part_settings.Part != NULL) {
-@@ -1224,6 +1282,11 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
+@@ -1224,6 +1283,11 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
  		end_pos = Backup_List.find(";", start_pos);
  	}
  
@@ -595,7 +679,7 @@ index 2766b4c..edf4bb7 100755
  	// Average BPS
  	if (part_settings.img_time == 0)
  		part_settings.img_time = 1;
-@@ -1346,9 +1409,25 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
+@@ -1346,9 +1410,25 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
  	gui_msg("restore_started=[RESTORE STARTED]");
  	gui_msg(Msg("restore_folder=Restore folder: '{1}'")(Restore_Name));
  
@@ -623,7 +707,7 @@ index 2766b4c..edf4bb7 100755
  	DataManager::GetValue(TW_SKIP_DIGEST_CHECK_VAR, check_digest);
  	if (check_digest > 0) {
  		// Check Digest files first before restoring to ensure that all of them match before starting a restore
-@@ -1359,6 +1438,33 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
+@@ -1359,6 +1439,33 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
  	}
  	gui_msg("calc_restore=Calculating restore details...");
  	DataManager::GetValue("tw_restore_selected", Restore_List);
@@ -657,7 +741,7 @@ index 2766b4c..edf4bb7 100755
  
  	if (!Restore_List.empty()) {
  		end_pos = Restore_List.find(";", start_pos);
-@@ -1372,12 +1478,28 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
+@@ -1372,12 +1479,28 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
  				}
  
  				string Full_Filename = part_settings.Backup_Folder + "/" + part_settings.Part->Backup_FileName;
@@ -687,7 +771,7 @@ index 2766b4c..edf4bb7 100755
  					return false;
  				part_settings.partition_count++;
  				part_settings.total_restore_size += part_settings.Part->Get_Restore_Size(&part_settings);
-@@ -1576,6 +1698,12 @@ int TWPartitionManager::Wipe_By_Path(string Path) {
+@@ -1576,6 +1699,12 @@ int TWPartitionManager::Wipe_By_Path(string Path) {
  	bool found = false;
  	string Local_Path = TWFunc::Get_Root_Path(Path);
  
@@ -700,7 +784,7 @@ index 2766b4c..edf4bb7 100755
  	if (Local_Path == "/system")
  		Local_Path = Get_Android_Root_Path();
  	if (Path == "/cache") {
-@@ -1621,6 +1749,12 @@ int TWPartitionManager::Wipe_By_Path(string Path, string New_File_System) {
+@@ -1621,6 +1750,12 @@ int TWPartitionManager::Wipe_By_Path(string Path, string New_File_System) {
  	bool found = false;
  	string Local_Path = TWFunc::Get_Root_Path(Path);
  
@@ -713,7 +797,7 @@ index 2766b4c..edf4bb7 100755
  	// Iterate through all partitions
  	for (iter = Partitions.begin(); iter != Partitions.end(); iter++) {
  		if ((*iter)->Mount_Point == Local_Path || (!(*iter)->Symlink_Mount_Point.empty() && (*iter)->Symlink_Mount_Point == Local_Path)) {
-@@ -1641,29 +1775,17 @@ int TWPartitionManager::Wipe_By_Path(string Path, string New_File_System) {
+@@ -1641,29 +1776,17 @@ int TWPartitionManager::Wipe_By_Path(string Path, string New_File_System) {
  }
  
  int TWPartitionManager::Factory_Reset(void) {
@@ -753,7 +837,7 @@ index 2766b4c..edf4bb7 100755
  }
  
  int TWPartitionManager::Wipe_Dalvik_Cache(void) {
-@@ -1760,32 +1882,17 @@ int TWPartitionManager::Wipe_Android_Secure(void) {
+@@ -1760,32 +1883,17 @@ int TWPartitionManager::Wipe_Android_Secure(void) {
  }
  
  int TWPartitionManager::Format_Data(void) {
@@ -795,7 +879,7 @@ index 2766b4c..edf4bb7 100755
  }
  
  int TWPartitionManager::Wipe_Media_From_Data(void) {
-@@ -2221,7 +2328,12 @@ int TWPartitionManager::Decrypt_Device(string Password, int user_id) {
+@@ -2221,7 +2329,12 @@ int TWPartitionManager::Decrypt_Device(string Password, int user_id) {
  	}
  	return 0;
  #else
@@ -809,7 +893,7 @@ index 2766b4c..edf4bb7 100755
  	return -1;
  #endif
  	return 1;
-@@ -2832,6 +2944,16 @@ void TWPartitionManager::Add_All_MTP_Storage(void) {
+@@ -2832,6 +2945,22 @@ void TWPartitionManager::Add_All_MTP_Storage(void) {
  		if ((*iter)->Is_Storage && (*iter)->Is_Present && (*iter)->Mount(false))
  			Add_Remove_MTP_Storage((*iter), MTP_MESSAGE_ADD_STORAGE);
  	}
@@ -817,16 +901,22 @@ index 2766b4c..edf4bb7 100755
 +		struct mtpmsg mtp_message{};
 +		mtp_message.message_type = MTP_MESSAGE_ADD_STORAGE;
 +		mtp_message.storage_id = 65539;
-+		strcpy(mtp_message.path, "/sdcard");
-+		strcpy(mtp_message.display, "Internal Storage (RO)");
-+		mtp_message.maxFileSize = 0xFFFFFFFFULL;
-+		LOGINFO("J706F: adding read-only Internal Storage to MTP\n");
-+		(void)write(mtp_write_fd, &mtp_message, sizeof(mtp_message));
++		if (snprintf(mtp_message.path, sizeof(mtp_message.path), "%s", "/sdcard") >= static_cast<int>(sizeof(mtp_message.path)) ||
++		    snprintf(mtp_message.display, sizeof(mtp_message.display), "%s", "Internal Storage (RO)") >= static_cast<int>(sizeof(mtp_message.display))) {
++			LOGERR("J706F: MTP storage message truncated\n");
++		} else {
++			mtp_message.maxFileSize = 0xFFFFFFFFULL;
++			LOGINFO("J706F: adding read-only Internal Storage to MTP\n");
++			const ssize_t mtp_written = write(mtp_write_fd, &mtp_message, sizeof(mtp_message));
++			if (mtp_written != static_cast<ssize_t>(sizeof(mtp_message))) {
++				LOGERR("J706F: cannot add read-only Internal Storage to MTP\n");
++			}
++		}
 +	}
  #else
  	return;
  #endif
-@@ -2996,84 +3118,53 @@ bool TWPartitionManager::Remove_MTP_Storage(unsigned int Storage_ID) {
+@@ -2996,84 +3125,53 @@ bool TWPartitionManager::Remove_MTP_Storage(unsigned int Storage_ID) {
  }
  
  bool TWPartitionManager::Flash_Image(string& path, string& filename) {
@@ -947,7 +1037,7 @@ index 2766b4c..edf4bb7 100755
  	gui_highlight("flash_done=IMAGE FLASH COMPLETED]");
  	return true;
  }
-@@ -3292,37 +3383,42 @@ void TWPartitionManager::Override_Active_Slot(const string& Slot) {
+@@ -3292,37 +3390,42 @@ void TWPartitionManager::Override_Active_Slot(const string& Slot) {
  	PartitionManager.Update_System_Details();
  }
  
@@ -995,7 +1085,7 @@ index 2766b4c..edf4bb7 100755
  }
  string TWPartitionManager::Get_Active_Slot_Suffix() {
  	if (Active_Slot_Display == "A")
-@@ -3648,12 +3744,14 @@ void TWPartitionManager::Setup_Super_Partition() {
+@@ -3648,12 +3751,14 @@ void TWPartitionManager::Setup_Super_Partition() {
  		list_size--;
  	}
  	superPartition->Backup_Display_Name += ")";
@@ -1011,7 +1101,7 @@ index 2766b4c..edf4bb7 100755
  	Add_Partition(superPartition);
  	PartitionManager.Output_Partition(superPartition);
  }
-@@ -3703,28 +3801,8 @@ bool TWPartitionManager::Recreate_Logs_Dir() {
+@@ -3703,28 +3808,8 @@ bool TWPartitionManager::Recreate_Logs_Dir() {
  }
  
  void TWPartitionManager::Unlock_Block_Partitions() {
@@ -1182,7 +1272,7 @@ index 5486b7e..7d115e4 100755
  
    int twrp_sideload(const char* install_file, Device::BuiltinAction* reboot_action) {
 diff --git a/twrpinstall/twinstall.cpp b/twrpinstall/twinstall.cpp
-index 6abccea..51d5828 100755
+index 6abccea..b87a0ac 100755
 --- a/twrpinstall/twinstall.cpp
 +++ b/twrpinstall/twinstall.cpp
 @@ -21,10 +21,18 @@
@@ -1298,7 +1388,7 @@ index 6abccea..51d5828 100755
 +	SHA256_CTX full, meta;
 +	SHA256_Init(&full);
 +	SHA256_Init(&meta);
-+	std::vector<uint8_t> buf(65536);
++	std::vector<uint8_t> buf(524288);
 +	for (uint64_t pos = 0; pos < size; ) {
 +		const auto count = std::min<uint64_t>(buf.size(), size - pos);
 +		if (!package->ReadFullyAtOffset(buf.data(), count, entry.offset + pos)) return false;

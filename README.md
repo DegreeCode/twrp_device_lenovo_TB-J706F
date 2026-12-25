@@ -1,4 +1,4 @@
-# Unofficial TWRP 12.1 for Lenovo TB-J706F (`J706F-v1.0`)
+# Unofficial TWRP 12.1 for Lenovo TB-J706F (`J706F-v1.0.1`)
 
 Unofficial device tree and safety-hardened recovery stack for the **Lenovo Tab P11 Pro (`TB-J706F`, Qualcomm SM7150 / Snapdragon 730G)**, built on TWRP 12.1 and verified on **S630601 ROW (Android 11)** with multi-ROM profile support.
 
@@ -12,6 +12,7 @@ Unofficial device tree and safety-hardened recovery stack for the **Lenovo Tab P
 - **Controlled ZIP & ADB Sideload**: Standard `update-binary` ZIPs and `adb sideload` run on `J706F` with unconditional pre/post 33-partition `BLKROSET=1` enforcement; A/B `payload.bin` envelopes are verified (`CrAU` v2 + device match) and blocked from installation.
 - **Read-Only FBE Decryption & Multi-ROM Profiles**: Hardware-backed Keymaster 4.0 / Gatekeeper 1.0 read-only `/data` decryption (PIN / pattern / password, `/sdcard` RO bind + MTP exposure, automatic key eviction on lock/cancel), driven by `j706f-profile` (`row_a11_s630601` strict 30-file SHA-256 pinning default, plus fail-closed `zui14_a12` and `custom_rom` VINTF/UFS-fstab/ARM64-ELF verification).
 - **SM7150 UFS A/B Boot Control**: Dynamic Primary + Backup GPT validation (`alt_lba - 4`), Qualcomm Type GUID swap + attribute updates preserving non-A/B factory entries, 40-byte `UFS_IOCTL_QUERY` `bBootLunEn` switching, transactional rollback, and fail-closed `populated()` + `xbl` checks.
+- **Dynamic CPU Thermal Sensor (`ThermalPolicy.h`)**: Resolves live Qualcomm SM7150 TSENS CPU thermal zones (`cpu-1-*-usr`, `cpuss-*-usr`, `cpu-0-*-usr`) by sysfs `type`, ignoring the dummy `pm6150-tz` zone (`thermal_zone0`, fixed 37°C), with thread-safe `CLOCK_MONOTONIC` caching and signed base-10 rounding.
 
 ### Built-in Recovery Tools
 - `j706f-fbe` (`--status`, `--check-hardware`): Storage isolation, fscrypt v1/v2 parser, and HIDL/AIDL HAL probe.
@@ -54,7 +55,7 @@ python3 -B "$DEVICE/build.py" --prepare \
     --tools "$BUILD_ROOT/system/tools/mkbootimg" --out "$BUILD_ROOT/out"
 ```
 
-Build and verify the `v1.0` recovery image:
+Build and verify the `v1.0.1` recovery image:
 
 ```bash
 cd "$BUILD_ROOT"
@@ -66,7 +67,7 @@ mka recoveryimage
 # Host unit tests and image verifier
 cd "$DEVICE_TREE"
 python3 -m unittest discover -v tests
-python3 verify_source.py --version v1.0 \
+python3 verify_source.py --version v1.0.1 \
     --stock "$STOCK" \
     --image "$BUILD_ROOT/out/target/product/J706F/recovery.img" \
     --tools /path/to/avb-and-mkbootimg-tools

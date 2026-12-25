@@ -76,6 +76,20 @@ inline bool privateBlock(const std::string& path) {
     return false;
 }
 
+inline bool isProtectedRdev(dev_t rdev) {
+    for (const char* name : {"persist", "ssd", "keystore", "frp", "fpinfo",
+                             "lenovocust", "lenovoraw", "cdt", "ddr", "devinfo",
+                             "dip", "spunvm", "limits", "uefivarstore", "secdata",
+                             "modemst1", "modemst2", "fsg", "fsc",
+                             "userdata", "metadata", "misc"}) {
+        const std::string canonical = std::string("/dev/block/by-name/") + name;
+        struct stat original{};
+        if (stat(canonical.c_str(), &original) == 0 &&
+            S_ISBLK(original.st_mode) && original.st_rdev == rdev) return true;
+    }
+    return false;
+}
+
 inline bool lab() {
     return property("ro.boot.serialno") == "lab" && property("ro.boot.j706f_lab") == "1";
 }
@@ -106,7 +120,8 @@ public:
         int fd = open(device.c_str(), O_RDONLY | O_CLOEXEC);
         if (fd < 0) return false;
         struct stat st{};
-        if (fstat(fd, &st) != 0 || !S_ISBLK(st.st_mode)) {
+        if (fstat(fd, &st) != 0 || !S_ISBLK(st.st_mode) ||
+            isProtectedRdev(st.st_rdev)) {
             close(fd);
             return false;
         }
@@ -123,8 +138,11 @@ public:
             return false;
         }
         fd_ = fd;
+        rdev_ = st.st_rdev;
         return true;
     }
+
+    dev_t rdev() const { return rdev_; }
 
     bool relock() {
         if (fd_ < 0) return false;
@@ -134,11 +152,13 @@ public:
         const bool verified = ioctl(fd_, BLKROGET, &state) == 0 && state == 1;
         close(fd_);
         fd_ = -1;
+        rdev_ = 0;
         return set && verified;
     }
 
 private:
     int fd_ = -1;
+    dev_t rdev_ = 0;
 };
 
 inline int openBootTarget(const std::string& mount, const std::string& device) {
@@ -182,7 +202,7 @@ inline std::string rawRecord(const std::string& mount, int fd) {
     EVP_MD_CTX* ctx = EVP_MD_CTX_new();
     if (!ctx) return {};
     bool ok = EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr) == 1;
-    unsigned char buf[16384];
+    unsigned char buf[262144];
     for (off_t at = 0; ok && at < st.st_size; ) {
         const auto count = TEMP_FAILURE_RETRY(pread(fd, buf, sizeof(buf), at));
         if (count <= 0 || count > st.st_size - at) {
@@ -410,6 +430,14 @@ inline bool flashVerifiedImage(const std::string& mount, const std::string& devi
         (void)guard.relock();
         return false;
     }
+    struct stat dst{};
+    if (fstat(destFd, &dst) != 0 || !S_ISBLK(dst.st_mode) ||
+        dst.st_rdev != guard.rdev()) {
+        close(destFd);
+        close(imageFd);
+        (void)guard.relock();
+        return false;
+    }
     std::vector<unsigned char> buf(256 * 1024);
     bool ok = true;
     uint64_t offset = 0;
@@ -428,6 +456,20 @@ inline bool flashVerifiedImage(const std::string& mount, const std::string& devi
             got += static_cast<size_t>(n);
         }
         if (!ok) break;
+        if (offset == 0) {
+            if (chunk >= 4) {
+                uint32_t magic = 0;
+                memcpy(&magic, buf.data(), sizeof(magic));
+                if (magic == 0xed26ff3aU) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (!validPartitionHeader(mount, buf.data(), chunk, total)) {
+                ok = false;
+                break;
+            }
+        }
         size_t written = 0;
         while (written < chunk) {
             const ssize_t n = TEMP_FAILURE_RETRY(
@@ -510,16 +552,26 @@ inline int runDataHelper(const char* arg, const std::string* stdinData = nullptr
         execv(argv[0], argv);
         _exit(127);
     }
+    bool sentAll = true;
     if (stdinData) {
         close(pipefd[0]);
         std::string payload = *stdinData + "\n";
-        (void)TEMP_FAILURE_RETRY(write(pipefd[1], payload.data(), payload.size()));
+        size_t sent = 0;
+        while (sent < payload.size()) {
+            const ssize_t n = TEMP_FAILURE_RETRY(
+                write(pipefd[1], payload.data() + sent, payload.size() - sent));
+            if (n <= 0) {
+                sentAll = false;
+                break;
+            }
+            sent += static_cast<size_t>(n);
+        }
         OPENSSL_cleanse(&payload[0], payload.size());
         close(pipefd[1]);
     }
     int status = 0;
     if (TEMP_FAILURE_RETRY(waitpid(pid, &status, 0)) < 0) return -1;
-    return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : -1;
+    return (sentAll && WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : -1;
 }
 
 inline bool prepareReadOnlyData(int& pwTypeOut, bool& unlockedOut) {

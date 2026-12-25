@@ -3,6 +3,7 @@
 set -eu
 umask 077
 fail() { echo "J706F: $*" >&2; exit 1; }
+short_sleep() { sleep 0.1 2>/dev/null || sleep 1; }
 restore_nodes() {
     for node in /dev/qseecom /dev/ion /dev/0:0:0:49476; do
         if [ -c "$node" ]; then
@@ -45,8 +46,8 @@ for p in boot_a boot_b recovery_a recovery_b dtbo_a dtbo_b vbmeta_a vbmeta_b vbm
 done
 dev=$(readlink -f "/dev/block/mapper/${vendor_name}")
 test -b "$dev" && test "$(blockdev --getro "$dev")" = 1 || fail 'vendor block is writable'
-test "$(cat /sys/class/block/${dev##*/}/dm/name)" = "$vendor_name" || fail 'unexpected mapping'
-mount=$(awk '$2=="/vendor" && $3=="ext4" && $4 ~ /^ro,/ {print $1}' /proc/mounts)
+test "$(cat "/sys/class/block/${dev##*/}/dm/name")" = "$vendor_name" || fail 'unexpected mapping'
+mount=$(awk '$2=="/vendor" && $3=="ext4" && $4 ~ /^ro,/ {count++; dev=$1} END {if (count == 1) print dev}' /proc/mounts)
 test -n "$mount" && test "$(readlink -f "$mount")" = "$dev" || fail 'vendor is not mounted read-only'
 test -c /dev/qseecom || fail 'missing QSEECom driver'
 test -c /dev/ion || fail 'missing ION driver'
@@ -71,7 +72,7 @@ fi
 test "$1" = start || exit 0
 trap stop_all EXIT
 ssd_bytes=$(blockdev --getsize64 /dev/block/by-name/ssd)
-test "$ssd_bytes" -gt 0 && test "$ssd_bytes" -le 65536 || fail 'unexpected ssd size'
+test "$ssd_bytes" -gt 0 && test "$ssd_bytes" -le 65536 && test $((ssd_bytes % 4096)) -eq 0 || fail 'unexpected ssd size'
 rm -f /tmp/j706f-ssd.img /tmp/j706f-ssd.sha256
 dd if=/dev/block/by-name/ssd of=/tmp/j706f-ssd.img bs=4096 count=$((ssd_bytes / 4096)) 2>/dev/null
 chmod 0600 /tmp/j706f-ssd.img
@@ -82,21 +83,36 @@ chown system:system /dev/0:0:0:49476 && chmod 0600 /dev/0:0:0:49476
 setprop vendor.sys.listeners.registered "" || true
 start j706f-qseecomd
 ready=0
-for n in $(seq 1 10); do
+for n in $(seq 1 100); do
     test "$(getprop init.svc.j706f-qseecomd)" = running || fail 'service failed: j706f-qseecomd'
     if [ "$(getprop vendor.sys.listeners.registered)" = true ]; then
         ready=1
         break
     fi
-    sleep 1
+    short_sleep
 done
 test "$ready" = 1 || fail 'QSEECom listeners not registered'
 for name in j706f-qsee j706f-keymaster j706f-gatekeeper; do
     start "$name"
-    sleep 1
-    test "$(getprop init.svc.$name)" = running || fail "service failed: $name"
 done
-for n in $(seq 1 10); do
+services_ready=0
+for n in $(seq 1 20); do
+    services_ready=1
+    for name in j706f-qsee j706f-keymaster j706f-gatekeeper; do
+        if [ "$(getprop init.svc.$name)" != running ]; then
+            services_ready=0
+        fi
+    done
+    [ "$services_ready" = 1 ] && break
+    short_sleep
+done
+if [ "$services_ready" != 1 ]; then
+    for name in j706f-qsee j706f-keymaster j706f-gatekeeper; do
+        test "$(getprop init.svc.$name)" = running || fail "service failed: $name"
+    done
+    fail 'security services failed to start'
+fi
+for n in $(seq 1 100); do
     timeout 10 j706f-fbe --status >/tmp/j706f-hal-status
     if grep -Fxq 'hidl android.hardware.keymaster@4.0::IKeymasterDevice/default registered' /tmp/j706f-hal-status &&
        grep -Fxq 'hidl android.hardware.gatekeeper@1.0::IGatekeeper/default registered' /tmp/j706f-hal-status; then
@@ -105,6 +121,6 @@ for n in $(seq 1 10); do
         trap - EXIT
         exit 0
     fi
-    sleep 1
+    short_sleep
 done
 fail 'HAL registration incomplete'

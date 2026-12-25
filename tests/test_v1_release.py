@@ -1,4 +1,4 @@
-"""Release v1.0 invariants: version wiring, virt suite alignment, docs, and tools."""
+"""Release v1.0.1 invariants: version wiring, virt suite alignment, docs, and tools."""
 
 from pathlib import Path
 import py_compile
@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class V1ReleaseTest(unittest.TestCase):
     def test_v1_version_and_verifier(self):
         board = (ROOT / "BoardConfig.mk").read_text()
-        self.assertIn("TW_DEVICE_VERSION := J706F-v1.0\n", board)
+        self.assertIn("TW_DEVICE_VERSION := J706F-v1.0.1\n", board)
 
         verifier = (ROOT / "verify_source.py").read_text()
         choice_line = next(
@@ -19,8 +19,10 @@ class V1ReleaseTest(unittest.TestCase):
             if "parser.add_argument('--version'" in line
         )
         self.assertIn("'v1.0'", choice_line)
-        self.assertIn("default='v1.0'", choice_line)
-        self.assertIn('v1_0 = args.version == "v1.0"', verifier)
+        self.assertIn("'v1.0.1'", choice_line)
+        self.assertIn("default='v1.0.1'", choice_line)
+        self.assertIn('v1_0 = args.version in ("v1.0", "v1.0.1")', verifier)
+        self.assertIn('v1_0_1 = args.version == "v1.0.1"', verifier)
         self.assertIn("if v1_0:\n        beta6 = 3", verifier)
 
     def test_virt_suite_policy_alignment_and_syntax(self):
@@ -48,8 +50,8 @@ class V1ReleaseTest(unittest.TestCase):
 
         readme = (ROOT / "README.md").read_text()
         for required in (
-            "J706F-v1.0",
-            "verify_source.py --version v1.0",
+            "J706F-v1.0.1",
+            "verify_source.py --version v1.0.1",
             "ALLOW_MISSING_DEPENDENCIES=true",
             "j706f-bootctl",
             "j706f-profile",

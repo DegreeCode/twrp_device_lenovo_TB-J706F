@@ -691,7 +691,7 @@ class Beta6BootControlTest(unittest.TestCase):
 
     def test_version_verifier_and_build_inputs(self):
         board = (ROOT / "BoardConfig.mk").read_text()
-        self.assertRegex(board, r"TW_DEVICE_VERSION := J706F-(?:beta6-[1-9][0-9]*|v[0-9]+\.[0-9]+)\n")
+        self.assertRegex(board, r"TW_DEVICE_VERSION := J706F-(?:beta6-[1-9][0-9]*|v[0-9]+\.[0-9]+(?:\.[0-9]+)?)\n")
 
         verifier = (ROOT / "verify_source.py").read_text()
         choice_line = next(
@@ -699,7 +699,7 @@ class Beta6BootControlTest(unittest.TestCase):
             if "parser.add_argument('--version'" in line
         )
         self.assertIn("'beta6-1'", choice_line)
-        self.assertRegex(choice_line, r"default='(?:beta6-[1-9][0-9]*|v[0-9]+\.[0-9]+)'")
+        self.assertRegex(choice_line, r"default='(?:beta6-[1-9][0-9]*|v[0-9]+\.[0-9]+(?:\.[0-9]+)?)'")
         self.assertIn(
             'beta6 = int(args.version.rsplit("-", 1)[1]) if args.version.startswith("beta6-") else 0',
             verifier,

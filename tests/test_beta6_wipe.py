@@ -575,7 +575,7 @@ class Beta6WipeSourceTest(unittest.TestCase):
 
     def test_version_tool_and_verifier_wiring(self):
         board = (ROOT / "BoardConfig.mk").read_text()
-        self.assertRegex(board, r"TW_DEVICE_VERSION := J706F-(?:beta6-[3-9][0-9]*|v[0-9]+\.[0-9]+)\n")
+        self.assertRegex(board, r"TW_DEVICE_VERSION := J706F-(?:beta6-[3-9][0-9]*|v[0-9]+\.[0-9]+(?:\.[0-9]+)?)\n")
 
         verifier = (ROOT / "verify_source.py").read_text()
         choice_line = next(
@@ -583,7 +583,7 @@ class Beta6WipeSourceTest(unittest.TestCase):
             if "parser.add_argument('--version'" in line
         )
         self.assertIn("'beta6-3'", choice_line)
-        self.assertRegex(choice_line, r"default='(?:beta6-[3-9][0-9]*|v[0-9]+\.[0-9]+)'")
+        self.assertRegex(choice_line, r"default='(?:beta6-[3-9][0-9]*|v[0-9]+\.[0-9]+(?:\.[0-9]+)?)'")
         lines = verifier.splitlines()
         start = next(i for i, line in enumerate(lines)
                      if line.strip() == "if beta6 >= 3:")

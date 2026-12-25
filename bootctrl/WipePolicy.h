@@ -114,10 +114,19 @@ inline bool lockTypeUnlocked(std::string* err) {
     return true;
 }
 
-inline bool removeContentsNoFollow(const std::string& directory,
-                                   bool preserveMedia, std::string* err) {
-    DIR* dir = opendir(directory.c_str());
-    if (!dir) return setError(err, "cannot open directory " + directory);
+inline constexpr int kMaxWipeDepth = 128;
+
+inline bool removeContentsAt(int dirfd, bool preserveMedia, int depth,
+                             const std::string& directory, std::string* err) {
+    if (depth > kMaxWipeDepth) {
+        close(dirfd);
+        return setError(err, "wipe depth limit exceeded in " + directory);
+    }
+    DIR* dir = fdopendir(dirfd);
+    if (!dir) {
+        close(dirfd);
+        return setError(err, "cannot open directory " + directory);
+    }
     bool ok = true;
     for (;;) {
         errno = 0;
@@ -136,23 +145,30 @@ inline bool removeContentsNoFollow(const std::string& directory,
         if (preserveMedia && std::strcmp(name, "media") == 0) continue;
         const std::string child = directory + "/" + name;
         struct stat st{};
-        if (lstat(child.c_str(), &st) != 0) {
+        if (fstatat(dirfd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
             setError(err, "cannot inspect " + child);
             ok = false;
             break;
         }
         if (S_ISDIR(st.st_mode)) {
-            if (!removeContentsNoFollow(child, false, err)) {
+            int childFd = openat(dirfd, name,
+                                 O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            if (childFd < 0) {
+                setError(err, "cannot open directory " + child);
                 ok = false;
                 break;
             }
-            if (rmdir(child.c_str()) != 0) {
+            if (!removeContentsAt(childFd, false, depth + 1, child, err)) {
+                ok = false;
+                break;
+            }
+            if (unlinkat(dirfd, name, AT_REMOVEDIR) != 0) {
                 setError(err, "cannot remove directory " + child);
                 ok = false;
                 break;
             }
         } else {
-            if (unlink(child.c_str()) != 0) {
+            if (unlinkat(dirfd, name, 0) != 0) {
                 setError(err, "cannot remove " + child);
                 ok = false;
                 break;
@@ -164,6 +180,14 @@ inline bool removeContentsNoFollow(const std::string& directory,
         ok = false;
     }
     return ok;
+}
+
+inline bool removeContentsNoFollow(const std::string& directory,
+                                   bool preserveMedia, std::string* err) {
+    int fd = open(directory.c_str(),
+                  O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return setError(err, "cannot open directory " + directory);
+    return removeContentsAt(fd, preserveMedia, 0, directory, err);
 }
 
 }  // namespace wipe_detail
@@ -210,6 +234,16 @@ public:
             close(fd);
             return false;
         }
+        bool protectedAlias = wipe_detail::sameProtectedDevice(st, "misc");
+        for (size_t i = 0;
+             !protectedAlias && i < kPermanentProtectedCount; ++i) {
+            protectedAlias = wipe_detail::sameProtectedDevice(
+                st, kPermanentProtectedNames[i]);
+        }
+        if (protectedAlias) {
+            close(fd);
+            return false;
+        }
         int off = 0;
         if (ioctl(fd, BLKROSET, &off) != 0) {
             close(fd);
@@ -223,8 +257,11 @@ public:
             return false;
         }
         fd_ = fd;
+        rdev_ = st.st_rdev;
         return true;
     }
+
+    dev_t rdev() const { return rdev_; }
 
     bool relock() {
         if (fd_ < 0) return false;
@@ -235,11 +272,13 @@ public:
             ioctl(fd_, BLKROGET, &state) == 0 && state == 1;
         close(fd_);
         fd_ = -1;
+        rdev_ = 0;
         return set && verified;
     }
 
 private:
     int fd_ = -1;
+    dev_t rdev_ = 0;
 };
 
 inline bool wipeDirectoryPreservingMedia(const std::string& data_root,
@@ -299,9 +338,16 @@ inline bool controlledFactoryReset(std::string* err = nullptr) {
         if (ok) wipe_detail::setError(err, message);
         ok = false;
     };
-    if (mount("/dev/block/by-name/userdata", "/data", nullptr, MS_REMOUNT,
-              nullptr) != 0) {
+    struct stat dataSt{};
+    if (stat("/data", &dataSt) != 0 || dataSt.st_dev != guard.rdev()) {
+        record("data mount does not match userdata");
+    }
+    bool remountedReadWrite = false;
+    if (ok && mount("/dev/block/by-name/userdata", "/data", nullptr, MS_REMOUNT,
+                    nullptr) != 0) {
         record("cannot remount /data read-write");
+    } else if (ok) {
+        remountedReadWrite = true;
     }
     std::string wipeErr;
     if (ok) {
@@ -310,9 +356,11 @@ inline bool controlledFactoryReset(std::string* err = nullptr) {
         }
     }
     sync();
-    if (mount("/dev/block/by-name/userdata", "/data", nullptr,
-              MS_REMOUNT | MS_RDONLY, nullptr) != 0) {
-        record("cannot remount /data read-only");
+    if (remountedReadWrite) {
+        if (mount("/dev/block/by-name/userdata", "/data", nullptr,
+                  MS_REMOUNT | MS_RDONLY, nullptr) != 0) {
+            record("cannot remount /data read-only");
+        }
     }
     if (!lockReadOnlyDataStrict()) record("cannot lock read-only data session");
     if (!guard.relock()) record("cannot relock userdata");

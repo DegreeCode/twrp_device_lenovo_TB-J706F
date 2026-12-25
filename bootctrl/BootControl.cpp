@@ -14,7 +14,6 @@
 #include <sys/vfs.h>
 
 #include <android/hardware/boot/1.2/IBootControl.h>
-#include <errno.h>
 #include <fcntl.h>
 #include <linux/fs.h>
 #include <log/log.h>
@@ -142,7 +141,10 @@ class BootControl final : public IBootControl {
         : slots_(slots), lab_(lab), active_(slots.active) {}
 
     Return<uint32_t> getNumberSlots() override { return 2; }
-    Return<uint32_t> getCurrentSlot() override { return slots_.current; }
+    Return<uint32_t> getCurrentSlot() override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return slots_.current;
+    }
     Return<uint32_t> getActiveBootSlot() override {
         std::lock_guard<std::mutex> lock(mutex_);
         return active_;
@@ -153,10 +155,12 @@ class BootControl final : public IBootControl {
         return Void();
     }
     Return<BoolResult> isSlotBootable(uint32_t slot) override {
+        std::lock_guard<std::mutex> lock(mutex_);
         if (slot >= 2) return BoolResult::INVALID_SLOT;
         return (slots_.flags[slot] & j706f::kUnbootable) ? BoolResult::FALSE : BoolResult::TRUE;
     }
     Return<BoolResult> isSlotMarkedSuccessful(uint32_t slot) override {
+        std::lock_guard<std::mutex> lock(mutex_);
         if (slot >= 2) return BoolResult::INVALID_SLOT;
         return (slots_.flags[slot] & j706f::kSuccessful) ? BoolResult::TRUE : BoolResult::FALSE;
     }
@@ -186,7 +190,10 @@ class BootControl final : public IBootControl {
             result.success = laboratory() && readModel(*disk) &&
                 j706f::selectSlot(*disk, j706f::kSuffix[slots_.current], target, next) &&
                 populated(target) && publish(*disk);
-            if (result.success) active_ = next.active;
+            if (result.success) {
+                slots_ = next;
+                active_ = next.active;
+            }
             else result.errMsg = "J706F lab slot transaction rejected";
         }
         cb(result);
@@ -290,32 +297,76 @@ class BootControl final : public IBootControl {
             *err = "J706F: cannot open boot LUN for write";
             return false;
         }
-        std::string commitErr;
-        if (!j706f::commitGptPair(sdeFd.get(), sde_next, &commitErr)) {
-            std::string rollbackErr;
-            (void)j706f::commitGptPair(sdeFd.get(), sde_orig, &rollbackErr);
-            *err = "J706F: boot GPT commit failed";
-            if (!commitErr.empty()) *err += ": " + commitErr;
-            return false;
-        }
         android::base::unique_fd sdaFd(open("/dev/block/sda", O_RDWR | O_CLOEXEC));
-        commitErr.clear();
-        if (!sdaFd.ok() || !j706f::commitGptPair(sdaFd.get(), sda_next, &commitErr)) {
-            std::string rollbackErr;
-            (void)j706f::commitGptPair(sdeFd.get(), sde_orig, &rollbackErr);
-            *err = "J706F: secondary GPT commit failed";
-            if (!commitErr.empty()) *err += ": " + commitErr;
+        if (!sdaFd.ok()) {
+            *err = "J706F: cannot open secondary LUN for write";
             return false;
         }
         android::base::unique_fd sgFd(open(sgNode.c_str(), O_RDWR | O_CLOEXEC));
+        if (!sgFd.ok()) {
+            *err = "J706F: cannot open UFS boot LUN control node";
+            return false;
+        }
+        uint8_t prevLun = 0;
+        std::string preErr;
+        if (!j706f::readUfsBootLun(sgFd.get(), prevLun, &preErr)) {
+            *err = "J706F: cannot read UFS boot LUN";
+            if (!preErr.empty()) *err += ": " + preErr;
+            return false;
+        }
+        if (prevLun != j706f::kBootLunAId && prevLun != j706f::kBootLunBId) {
+            *err = "J706F: unexpected UFS boot LUN";
+            return false;
+        }
+        std::string commitErr;
+        if (!j706f::commitGptPair(sdeFd.get(), sde_next, &commitErr)) {
+            *err = "J706F: boot GPT commit failed";
+            if (!commitErr.empty()) *err += ": " + commitErr;
+            std::string rollbackErr;
+            if (!j706f::commitGptPair(sdeFd.get(), sde_orig, &rollbackErr) &&
+                !rollbackErr.empty()) {
+                *err += "; sde rollback failed: " + rollbackErr;
+            }
+            return false;
+        }
+        commitErr.clear();
+        if (!j706f::commitGptPair(sdaFd.get(), sda_next, &commitErr)) {
+            *err = "J706F: secondary GPT commit failed";
+            if (!commitErr.empty()) *err += ": " + commitErr;
+            std::string rollbackErr;
+            if (!j706f::commitGptPair(sdaFd.get(), sda_orig, &rollbackErr) &&
+                !rollbackErr.empty()) {
+                *err += "; sda rollback failed: " + rollbackErr;
+            }
+            std::string sdeRollbackErr;
+            if (!j706f::commitGptPair(sdeFd.get(), sde_orig, &sdeRollbackErr) &&
+                !sdeRollbackErr.empty()) {
+                *err += "; sde rollback failed: " + sdeRollbackErr;
+            }
+            return false;
+        }
         commitErr.clear();
         const uint8_t lun = target == 0 ? j706f::kBootLunAId : j706f::kBootLunBId;
-        if (!sgFd.ok() || !j706f::writeUfsBootLun(sgFd.get(), lun, &commitErr)) {
-            std::string rollbackErr;
-            (void)j706f::commitGptPair(sdaFd.get(), sda_orig, &rollbackErr);
-            (void)j706f::commitGptPair(sdeFd.get(), sde_orig, &rollbackErr);
+        if (!j706f::writeUfsBootLun(sgFd.get(), lun, &commitErr)) {
             *err = "J706F: UFS boot LUN commit failed";
             if (!commitErr.empty()) *err += ": " + commitErr;
+            if (prevLun == j706f::kBootLunAId || prevLun == j706f::kBootLunBId) {
+                std::string lunErr;
+                if (!j706f::writeUfsBootLun(sgFd.get(), prevLun, &lunErr) &&
+                    !lunErr.empty()) {
+                    *err += "; UFS boot LUN rollback failed: " + lunErr;
+                }
+            }
+            std::string rollbackErr;
+            if (!j706f::commitGptPair(sdaFd.get(), sda_orig, &rollbackErr) &&
+                !rollbackErr.empty()) {
+                *err += "; sda rollback failed: " + rollbackErr;
+            }
+            std::string sdeRollbackErr;
+            if (!j706f::commitGptPair(sdeFd.get(), sde_orig, &sdeRollbackErr) &&
+                !sdeRollbackErr.empty()) {
+                *err += "; sde rollback failed: " + sdeRollbackErr;
+            }
             return false;
         }
         slots_ = nextSlots;

@@ -86,6 +86,12 @@ inline uint64_t gptEntryArraySectors(uint32_t count, uint32_t size) {
     return (bytes + kGptSectorBytes - 1) / kGptSectorBytes;
 }
 
+inline bool gptSectorByteOffset(uint64_t sector, uint64_t& out) {
+    if (sector > UINT64_MAX / static_cast<uint64_t>(kGptSectorBytes)) return false;
+    out = sector * static_cast<uint64_t>(kGptSectorBytes);
+    return true;
+}
+
 inline bool gptHeaderCrcValid(const uint8_t* h) {
     uint8_t copy[kGptHeaderBytes];
     std::memcpy(copy, h, sizeof(copy));
@@ -234,9 +240,11 @@ inline bool readGptPair(int fd, GptDiskImage& out, std::string* err = nullptr) {
 
     GptDiskImage tmp{};
     tmp.disk_sectors = disk_sectors;
+    uint64_t backupHeaderOffset = 0;
+    if (!gptSectorByteOffset(disk_sectors - 1, backupHeaderOffset))
+        return fail("GPT: disk offset overflow");
     if (!preadAll(fd, tmp.primary_hdr.data(), kGptSectorBytes, kGptSectorBytes) ||
-        !preadAll(fd, tmp.backup_hdr.data(), kGptSectorBytes,
-                  (disk_sectors - 1) * kGptSectorBytes))
+        !preadAll(fd, tmp.backup_hdr.data(), kGptSectorBytes, backupHeaderOffset))
         return fail("GPT: cannot read headers");
 
     const GptHeaderInfo p = parseGptHeader(tmp.primary_hdr.data());
@@ -257,10 +265,15 @@ inline bool readGptPair(int fd, GptDiskImage& out, std::string* err = nullptr) {
 
     tmp.primary_entries.resize(static_cast<size_t>(primary_bytes));
     tmp.backup_entries.resize(static_cast<size_t>(backup_bytes));
+    uint64_t primaryEntryOffset = 0;
+    uint64_t backupEntryOffset = 0;
+    if (!gptSectorByteOffset(p.entry_lba, primaryEntryOffset) ||
+        !gptSectorByteOffset(b.entry_lba, backupEntryOffset))
+        return fail("GPT: disk offset overflow");
     if (!preadAll(fd, tmp.primary_entries.data(), tmp.primary_entries.size(),
-                  p.entry_lba * kGptSectorBytes) ||
+                  primaryEntryOffset) ||
         !preadAll(fd, tmp.backup_entries.data(), tmp.backup_entries.size(),
-                  b.entry_lba * kGptSectorBytes))
+                  backupEntryOffset))
         return fail("GPT: cannot read entry tables");
 
     tmp.ent_lba_primary = p.entry_lba;
@@ -468,17 +481,23 @@ inline bool commitGptPair(int fd, const GptDiskImage& expected, std::string* err
     if (fd < 0) return fail("GPT: invalid file descriptor");
     if (!validateGptPair(expected, err)) return false;
 
-    const uint64_t backup_header_lba = expected.disk_sectors - 1;
+    uint64_t backupHeaderOffset = 0;
+    uint64_t backupEntryOffset = 0;
+    uint64_t primaryEntryOffset = 0;
+    if (!gptSectorByteOffset(expected.disk_sectors - 1, backupHeaderOffset) ||
+        !gptSectorByteOffset(expected.ent_lba_backup, backupEntryOffset) ||
+        !gptSectorByteOffset(expected.ent_lba_primary, primaryEntryOffset))
+        return fail("GPT: disk offset overflow");
     if (!pwriteAll(fd, expected.backup_entries.data(), expected.backup_entries.size(),
-                   expected.ent_lba_backup * kGptSectorBytes) ||
+                   backupEntryOffset) ||
         fsync(fd) != 0)
         return fail("GPT: backup entry table write failed");
     if (!pwriteAll(fd, expected.backup_hdr.data(), expected.backup_hdr.size(),
-                   backup_header_lba * kGptSectorBytes) ||
+                   backupHeaderOffset) ||
         fsync(fd) != 0)
         return fail("GPT: backup header write failed");
     if (!pwriteAll(fd, expected.primary_entries.data(), expected.primary_entries.size(),
-                   expected.ent_lba_primary * kGptSectorBytes) ||
+                   primaryEntryOffset) ||
         fsync(fd) != 0)
         return fail("GPT: primary entry table write failed");
     if (!pwriteAll(fd, expected.primary_hdr.data(), expected.primary_hdr.size(),
