@@ -2,6 +2,7 @@
 // Requires userdata BLKROSET=1, /data mounted read-only, and active ROW TEE HALs.
 // Never writes to /data, /metadata, or any block device.
 #include "SyntheticPassword.h"
+#include "Keystore2.h"
 
 #include <android-base/file.h>
 #include <android-base/unique_fd.h>
@@ -95,11 +96,14 @@ static bool checkSafeReadOnlyData() {
 }
 
 static bool getHardwareServices(sp<IKeymasterDevice>& kmOut, sp<IGatekeeper>& gkOut) {
-    for (const char* svc : {"init.svc.j706f-keymaster", "init.svc.j706f-gatekeeper"}) {
-        char state[PROPERTY_VALUE_MAX]{};
-        property_get(svc, state, "");
-        if (strcmp(state, "running") != 0) return false;
-    }
+    char km40[PROPERTY_VALUE_MAX]{};
+    char km41[PROPERTY_VALUE_MAX]{};
+    char gk[PROPERTY_VALUE_MAX]{};
+    property_get("init.svc.j706f-keymaster", km40, "");
+    property_get("init.svc.j706f-keymaster-41", km41, "");
+    property_get("init.svc.j706f-gatekeeper", gk, "");
+    if (strcmp(km40, "running") != 0 && strcmp(km41, "running") != 0) return false;
+    if (strcmp(gk, "running") != 0) return false;
     gkOut = IGatekeeper::tryGetService("default");
     kmOut = IKeymasterDevice::tryGetService("default");
     if (!gkOut || !kmOut || !gkOut->ping().isOk()) return false;
@@ -528,10 +532,9 @@ static bool evictKeyHex(const std::string& hex) {
     return true;
 }
 
-static std::string readSpHandleFromDb() {
+static std::string querySpHandleFromDb(const char* path, int flags) {
     sqlite3* db = nullptr;
-    if (sqlite3_open_v2("/data/system/locksettings.db", &db,
-                        SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nullptr) != SQLITE_OK) {
+    if (sqlite3_open_v2(path, &db, flags, nullptr) != SQLITE_OK) {
         if (db) sqlite3_close(db);
         return "";
     }
@@ -550,6 +553,19 @@ static std::string readSpHandleFromDb() {
         sqlite3_finalize(stmt);
     }
     sqlite3_close(db);
+    return hex;
+}
+
+static std::string readSpHandleFromDb() {
+    // WAL-mode locksettings.db must be readable without creating sidecars on RO /data.
+    std::string hex = querySpHandleFromDb(
+        "file:/data/system/locksettings.db?immutable=1",
+        SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX);
+    if (hex.empty()) {
+        hex = querySpHandleFromDb(
+            "/data/system/locksettings.db",
+            SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX);
+    }
     return hex;
 }
 
@@ -711,14 +727,19 @@ static bool unlockCeWithCredential(const sp<IKeymasterDevice>& km,
         for (const std::string& h : {handle, padded}) {
             const std::string path = std::string("/data/misc/keystore/user_0/") + prefix + h;
             if (android::base::ReadFileToString(path, &ksFileRaw)) {
-                loadedKs = true;
-                break;
+                if (j706f::parseLegacyKeystoreBlob(ksFileRaw, spKmBlob)) {
+                    loadedKs = true;
+                    break;
+                }
+                cleanseString(ksFileRaw);
             }
         }
         if (loadedKs) break;
     }
-    if (!loadedKs || !j706f::parseLegacyKeystoreBlob(ksFileRaw, spKmBlob)) {
-        return fail("J706F: cannot load Android 11 synthetic password keystore blob");
+    if (!loadedKs) {
+        if (!j706f::loadKeystore2SyntheticBlob("/data/misc/keystore/persistent.sqlite", handle, spKmBlob)) {
+            return fail("J706F: cannot load synthetic password keystore blob");
+        }
     }
 
     spKmVec.resize(spKmBlob.size());

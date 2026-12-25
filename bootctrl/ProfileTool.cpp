@@ -43,6 +43,7 @@ void printEnv(const RomProfileResult& result) {
     std::printf("PROFILE_ID=%s\n", sanitize(result.profile_id).c_str());
     std::printf("PIN_MODE=%s\n", sanitize(result.pin_mode).c_str());
     std::printf("PIN_FILE=%s\n", sanitize(result.pin_file).c_str());
+    std::printf("HAL_KEYMASTER=%s\n", sanitize(result.hal_keymaster).c_str());
     std::printf("DATA_FS=%s\n", sanitize(result.data_fs).c_str());
     std::printf("DATA_MOUNT_OPTS=%s\n", sanitize(result.data_mount_opts).c_str());
     std::printf("UNLOCK_SUPPORTED=%s\n", unlock);

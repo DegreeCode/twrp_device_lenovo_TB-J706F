@@ -13,5 +13,5 @@ vendor      /vendor      ext4 ro,noload wait,logical,slotselect,backup=0,wipeing
 /vbmeta_system emmc /dev/block/by-name/vbmeta_system flags=slotselect;flashimg=0;backup=1
 
 # Follow removable block events only under the two ROW host controllers.
-/devices/platform/soc/8804000.sdhci/mmc_host/mmc0/* /external_sd vfat ro,nosuid,nodev wait,removable,storage,backup=0,wipeingui=0,canbewiped=0
-/devices/platform/soc/a600000.ssusb/a600000.dwc3/xhci-hcd.0.auto* /usb-otg vfat ro,nosuid,nodev wait,removable,storage,backup=0,wipeingui=0,canbewiped=0
+/devices/platform/soc/8804000.sdhci/mmc_host/mmc0/* /external_sd vfat rw,nosuid,nodev wait,removable,storage,backup=0,wipeingui=0,canbewiped=0
+/devices/platform/soc/a600000.ssusb/a600000.dwc3/xhci-hcd.0.auto* /usb-otg vfat rw,nosuid,nodev wait,removable,storage,backup=0,wipeingui=0,canbewiped=0

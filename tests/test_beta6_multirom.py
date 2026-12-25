@@ -207,6 +207,19 @@ int main(int argc, char** argv) {
         check(r.reason.empty(), "zui hidl reason");
     }
 
+    // 2b-2. ZUI 14 Android 12 with HIDL Keymaster 4.1 is now supported.
+    {
+        const RomProfileResult r = detectRomProfile(base + "/zui_hidl41", etc);
+        check(r.profile_id == "zui14_a12", "zui 41 profile");
+        check(r.pin_mode == "dynamic_elf_verified", "zui 41 pin mode");
+        check(r.hal_keymaster == "hidl_4_1", "zui 41 keymaster");
+        check(r.hal_gatekeeper == "hidl_1_0", "zui 41 gatekeeper");
+        check(r.metadata_encryption == "none", "zui 41 metadata");
+        check(r.elf_verified, "zui 41 elf");
+        check(r.unlock_supported, "zui 41 unlock");
+        check(r.reason.empty(), "zui 41 reason");
+    }
+
     // 2c. ZUI detection through fingerprint with optional Strict pin file.
     {
         const RomProfileResult r =
@@ -220,6 +233,14 @@ int main(int argc, char** argv) {
         check(pinned.pin_file == base + "/etc_zui/j706f-zui14.sha256",
               "zui pin file");
         check(pinned.unlock_supported, "zui pin unlock");
+        const RomProfileResult km41Pinned =
+            detectRomProfile(base + "/zui_hidl41", base + "/etc_zui");
+        check(km41Pinned.profile_id == "zui14_a12", "zui km41 pinned profile");
+        check(km41Pinned.hal_keymaster == "hidl_4_1", "zui km41 pinned keymaster");
+        check(km41Pinned.pin_mode == "dynamic_elf_verified",
+              "zui km41 never static pinned");
+        check(km41Pinned.pin_file.empty(), "zui km41 pin file cleared");
+        check(km41Pinned.unlock_supported, "zui km41 pinned unlock");
     }
 
     // 3a. LineageOS custom ROM with ext4 and HIDL Keymaster 4.0.
@@ -365,7 +386,7 @@ class Beta6MultiRomTest(unittest.TestCase):
             base, "zui_aidl",
             props=make_props(**{
                 "ro.vendor.build.version.incremental":
-                    "TB-J706F_USR_ZUI14_2308281216",
+                    "14.0.280_230626",
                 "ro.vendor.build.version.release": "12",
                 "ro.vendor.build.version.sdk": "31",
             }),
@@ -376,7 +397,7 @@ class Beta6MultiRomTest(unittest.TestCase):
 
         zui_props = make_props(**{
             "ro.vendor.build.version.incremental":
-                "TB-J706F_USR_ZUI14_2308281216",
+                "14.0.280_230626",
             "ro.vendor.build.version.release": "12",
             "ro.vendor.build.version.sdk": "32",
         })
@@ -385,6 +406,19 @@ class Beta6MultiRomTest(unittest.TestCase):
             fstabs={"fstab.default": F2FS_INLINE},
             manifests={"manifest/platform.xml": hidl_manifest("4.0")},
             binaries=standard_binaries("4.0"),
+        )
+
+        make_fixture(
+            base, "zui_hidl41",
+            props=make_props(**{
+                "ro.vendor.build.version.incremental":
+                    "14.0.280_230626",
+                "ro.vendor.build.version.release": "12",
+                "ro.vendor.build.version.sdk": "32",
+            }),
+            fstabs={"fstab.default": F2FS_INLINE},
+            manifests={"manifest/platform.xml": hidl_manifest("4.1")},
+            binaries=standard_binaries("4.1"),
         )
 
         make_fixture(
@@ -556,7 +590,8 @@ class Beta6MultiRomTest(unittest.TestCase):
             allowed = re.compile(r"^[A-Za-z0-9._/,:-]*$")
             expected_keys = {
                 "PROFILE_ID", "PIN_MODE", "PIN_FILE", "DATA_FS",
-                "DATA_MOUNT_OPTS", "UNLOCK_SUPPORTED", "REASON",
+                "DATA_MOUNT_OPTS", "HAL_KEYMASTER", "UNLOCK_SUPPORTED",
+                "REASON",
             }
             values = {}
             for line in env.stdout.strip().splitlines():
@@ -568,6 +603,7 @@ class Beta6MultiRomTest(unittest.TestCase):
             self.assertEqual(set(values), expected_keys)
             self.assertEqual(values["PROFILE_ID"], "row_a11_s630601")
             self.assertEqual(values["PIN_MODE"], "strict_sha256")
+            self.assertEqual(values["HAL_KEYMASTER"], "hidl_4_0")
             self.assertEqual(values["UNLOCK_SUPPORTED"], "1")
 
             sweet = str(base / "sweet")
@@ -610,6 +646,10 @@ class Beta6MultiRomTest(unittest.TestCase):
         self.assertIn("J706F: verified read-only ROW security stack", security)
         self.assertIn(
             'J706F: verified read-only security stack ($PROFILE_ID)', security)
+        self.assertIn("j706f-keymaster-41", security)
+        self.assertIn('km_svc=j706f-keymaster-41', security)
+        self.assertIn("hidl android.hardware.keymaster@4.1::IKeymasterDevice/default registered", security)
+        self.assertIn("${HAL_KEYMASTER:-hidl_4_0}", security)
         self.assertIn("case \"${DATA_FS:-}\" in", data)
         for option in ("ro,inlinecrypt,disable_roll_forward",
                        "ro,disable_roll_forward", "ro,noload"):

@@ -13,7 +13,7 @@ restore_nodes() {
     done
 }
 stop_all() {
-    for name in j706f-gatekeeper j706f-keymaster j706f-qsee j706f-qseecomd; do
+    for name in j706f-gatekeeper j706f-keymaster j706f-keymaster-41 j706f-qsee j706f-qseecomd; do
         stop "$name" || true
     done
     restore_nodes
@@ -64,6 +64,13 @@ case "${PIN_MODE:-}" in
         ;;
     *) fail 'unsupported vendor security profile' ;;
 esac
+if [ "${HAL_KEYMASTER:-hidl_4_0}" = hidl_4_1 ]; then
+    km_svc=j706f-keymaster-41
+    km_reg='hidl android.hardware.keymaster@4.1::IKeymasterDevice/default registered'
+else
+    km_svc=j706f-keymaster
+    km_reg='hidl android.hardware.keymaster@4.0::IKeymasterDevice/default registered'
+fi
 if [ "$PROFILE_ID" = row_a11_s630601 ]; then
     echo 'J706F: verified read-only ROW security stack'
 else
@@ -92,13 +99,13 @@ for n in $(seq 1 100); do
     short_sleep
 done
 test "$ready" = 1 || fail 'QSEECom listeners not registered'
-for name in j706f-qsee j706f-keymaster j706f-gatekeeper; do
+for name in j706f-qsee "$km_svc" j706f-gatekeeper; do
     start "$name"
 done
 services_ready=0
 for n in $(seq 1 20); do
     services_ready=1
-    for name in j706f-qsee j706f-keymaster j706f-gatekeeper; do
+    for name in j706f-qsee "$km_svc" j706f-gatekeeper; do
         if [ "$(getprop init.svc.$name)" != running ]; then
             services_ready=0
         fi
@@ -107,14 +114,14 @@ for n in $(seq 1 20); do
     short_sleep
 done
 if [ "$services_ready" != 1 ]; then
-    for name in j706f-qsee j706f-keymaster j706f-gatekeeper; do
+    for name in j706f-qsee "$km_svc" j706f-gatekeeper; do
         test "$(getprop init.svc.$name)" = running || fail "service failed: $name"
     done
     fail 'security services failed to start'
 fi
 for n in $(seq 1 100); do
     timeout 10 j706f-fbe --status >/tmp/j706f-hal-status
-    if grep -Fxq 'hidl android.hardware.keymaster@4.0::IKeymasterDevice/default registered' /tmp/j706f-hal-status &&
+    if grep -Fxq "$km_reg" /tmp/j706f-hal-status &&
        grep -Fxq 'hidl android.hardware.gatekeeper@1.0::IGatekeeper/default registered' /tmp/j706f-hal-status; then
         timeout 10 j706f-fbe --check-hardware || fail 'hardware auth check failed'
         cat /tmp/j706f-hal-status

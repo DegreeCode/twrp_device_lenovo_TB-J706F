@@ -753,6 +753,7 @@ ALLOW_HARNESS = r"""
 #include <sstream>
 #include <string>
 #include <vector>
+#include "OtaPolicy.h"
 
 static constexpr int kCompressStored = 0;
 static constexpr char UPDATE_BINARY_NAME[] =
@@ -777,6 +778,12 @@ static std::map<std::string, std::string> props;
 static int property_get(const char* name, char* value, const char* def) {
     const auto it = props.find(name);
     const std::string v = it == props.end() ? std::string(def) : it->second;
+    std::memcpy(value, v.c_str(), v.size() + 1);
+    return static_cast<int>(v.size());
+}
+extern "C" int __system_property_get(const char* name, char* value) {
+    const auto it = props.find(name);
+    const std::string v = it == props.end() ? std::string() : it->second;
     std::memcpy(value, v.c_str(), v.size() + 1);
     return static_cast<int>(v.size());
 }
@@ -892,9 +899,21 @@ static std::string makeOtaProps(const std::string& payload,
            "METADATA_HASH=" + sha256B64(metadata) + "\n";
 }
 
+static std::string makePartitionUpdate(const std::string& name) {
+    std::string inner("\x0a", 1);
+    inner.push_back(static_cast<char>(name.size()));
+    inner += name;
+    std::string out("\x6a", 1);
+    out.push_back(static_cast<char>(inner.size()));
+    out += inner;
+    return out;
+}
+
 static void addValidOta(ZipArchive& zip, Package& package,
-                        const std::string& preDevice) {
-    const std::string manifest("\x18\x80\x20", 3);
+                        const std::string& preDevice,
+                        const std::string& partition = "boot") {
+    std::string manifest("\x18\x80\x20", 3);
+    manifest += makePartitionUpdate(partition);
     std::string metadata = "CrAU";
     appendBe64(metadata, 2);
     appendBe64(metadata, manifest.size());
@@ -915,10 +934,12 @@ int main() {
     {
         ZipArchive zip;
         Package package;
+        std::vector<std::string> parts;
         addEntry(zip, UPDATE_BINARY_NAME, "updater");
-        assert(AllowControlledUpdater(&package, &zip));
+        assert(AllowControlledUpdater(&package, &zip, parts));
         assert(hasLog(infos, "J706F: controlled update-binary ZIP allowed"));
         assert(errors.empty());
+        assert(parts.empty());
         assert(props.find("ro.boot.j706f_lab") == props.end());
     }
 
@@ -927,10 +948,12 @@ int main() {
     {
         ZipArchive zip;
         Package package;
+        std::vector<std::string> parts;
         addEntry(zip, UPDATE_BINARY_NAME, "updater");
-        assert(!AllowControlledUpdater(&package, &zip));
+        assert(!AllowControlledUpdater(&package, &zip, parts));
         assert(hasLog(errors, "J706F: ZIP installation denied on unexpected device"));
         assert(!hasLog(infos, "J706F: controlled update-binary ZIP allowed"));
+        assert(parts.empty());
     }
 
     // Non-OTA ZIP without update-binary.
@@ -938,9 +961,11 @@ int main() {
     {
         ZipArchive zip;
         Package package;
+        std::vector<std::string> parts;
         addEntry(zip, "META-INF/com/google/android/updater-script", "ui_print");
-        assert(!AllowControlledUpdater(&package, &zip));
+        assert(!AllowControlledUpdater(&package, &zip, parts));
         assert(!hasLog(infos, "J706F: controlled update-binary ZIP allowed"));
+        assert(parts.empty());
     }
 
     // Any A/B OTA indicator is rejected, with or without update-binary.
@@ -951,24 +976,44 @@ int main() {
             resetAllow();
             ZipArchive zip;
             Package package;
+            std::vector<std::string> parts;
             if (withBinary) addEntry(zip, UPDATE_BINARY_NAME, "updater");
             addEntry(zip, indicator, "indicator-bytes");
-            assert(!AllowControlledUpdater(&package, &zip));
+            assert(!AllowControlledUpdater(&package, &zip, parts));
             assert(hasLog(errors, "J706F: unsupported OTA package layout"));
             assert(!hasLog(infos, "J706F: controlled update-binary ZIP allowed"));
+            assert(parts.empty());
         }
     }
 
-    // A valid A/B OTA envelope is inspected but never allowed.
+    // A valid A/B OTA envelope with allowlisted partitions is allowed on real J706F.
     resetAllow();
     {
         ZipArchive zip;
         Package package;
+        std::vector<std::string> parts;
         addValidOta(zip, package, "J706F");
-        assert(!AllowControlledUpdater(&package, &zip));
-        assert(hasLog(infos, "J706F: OTA envelope verified, installation disabled"));
+        assert(AllowControlledUpdater(&package, &zip, parts));
+        assert(hasLog(infos, "J706F: controlled A/B payload.bin OTA allowed"));
+        assert(!hasLog(infos, "J706F: OTA envelope verified, installation disabled"));
         assert(!hasLog(infos, "J706F: controlled update-binary ZIP allowed"));
         assert(errors.empty());
+        assert(parts.size() == 1 && parts[0] == "boot");
+    }
+
+    // A valid A/B OTA envelope in lab mode stays read-only.
+    resetAllow();
+    props["ro.boot.serialno"] = "lab";
+    props["ro.boot.j706f_lab"] = "1";
+    {
+        ZipArchive zip;
+        Package package;
+        std::vector<std::string> parts;
+        addValidOta(zip, package, "J706F");
+        assert(!AllowControlledUpdater(&package, &zip, parts));
+        assert(hasLog(infos, "J706F: OTA envelope verified, installation disabled"));
+        assert(!hasLog(infos, "J706F: controlled A/B payload.bin OTA allowed"));
+        assert(parts.empty());
     }
 
     // A/B OTA device check still rejects a foreign pre-device envelope.
@@ -976,11 +1021,133 @@ int main() {
     {
         ZipArchive zip;
         Package package;
+        std::vector<std::string> parts;
         addValidOta(zip, package, "OTHER");
-        assert(!AllowControlledUpdater(&package, &zip));
+        assert(!AllowControlledUpdater(&package, &zip, parts));
         assert(hasLog(errors, "J706F: OTA device mismatch"));
         assert(!hasLog(infos, "J706F: OTA envelope verified, installation disabled"));
         assert(!hasLog(infos, "J706F: controlled update-binary ZIP allowed"));
+        assert(parts.empty());
+    }
+
+    // Unallowlisted or duplicate OTA partitions fail closed.
+    for (const char* bad : {"xbl", "abl", "modem", "persist", "ssd", "keystore",
+                            "userdata", "metadata", "misc"}) {
+        resetAllow();
+        ZipArchive zip;
+        Package package;
+        std::vector<std::string> parts;
+        addValidOta(zip, package, "J706F", bad);
+        assert(!AllowControlledUpdater(&package, &zip, parts));
+        assert(hasLog(errors, "J706F: invalid OTA payload"));
+        assert(!hasLog(infos, "J706F: controlled A/B payload.bin OTA allowed"));
+        assert(parts.empty());
+    }
+    resetAllow();
+    {
+        ZipArchive zip;
+        Package package;
+        std::vector<std::string> parts;
+        addValidOta(zip, package, "J706F", "boot");
+        // Duplicate boot PartitionUpdate.
+        zip.entries["payload.bin"].bytes = std::string();
+        zip.entries.clear();
+        std::string manifest("\x18\x80\x20", 3);
+        manifest += makePartitionUpdate("boot");
+        manifest += makePartitionUpdate("boot");
+        std::string metadata = "CrAU";
+        appendBe64(metadata, 2);
+        appendBe64(metadata, manifest.size());
+        appendBe32(metadata, 0);
+        metadata += manifest;
+        const std::string payload = metadata + std::string(150000, 'P');
+        addEntry(zip, "payload.bin", payload);
+        zip.entries["payload.bin"].offset = 0;
+        package.data.assign(payload.begin(), payload.end());
+        addEntry(zip, AB_OTA, makeOtaProps(payload, metadata));
+        addEntry(zip, "META-INF/com/android/metadata",
+                 "ota-type=AB\npre-device=J706F\n");
+        assert(!AllowControlledUpdater(&package, &zip, parts));
+        assert(hasLog(errors, "J706F: invalid OTA payload"));
+        assert(parts.empty());
+    }
+
+    // OTA layout and installed-device-state metadata rejections.
+    for (const char* extra : {"ota-type=BLOCK\n", "ota-wipe=yes\n",
+                              "ota-downgrade=yes\n", "spl-downgrade=yes\n",
+                              "retrofit-dynamic-partitions=yes\n",
+                              "pre-device=J706F\n"}) {
+        resetAllow();
+        ZipArchive zip;
+        Package package;
+        std::vector<std::string> parts;
+        addValidOta(zip, package, "J706F");
+        zip.entries["META-INF/com/android/metadata"].bytes =
+            "ota-type=AB\npre-device=J706F\n" + std::string(extra);
+        assert(!AllowControlledUpdater(&package, &zip, parts));
+        assert(hasLog(errors, "J706F: unsupported OTA package layout"));
+        assert(parts.empty());
+    }
+    for (const char* extra : {"pre-build=old\n", "pre-build-incremental=old\n",
+                              "serialno=SYNTH\n"}) {
+        resetAllow();
+        ZipArchive zip;
+        Package package;
+        std::vector<std::string> parts;
+        addValidOta(zip, package, "J706F");
+        zip.entries["META-INF/com/android/metadata"].bytes =
+            "ota-type=AB\npre-device=J706F\n" + std::string(extra);
+        assert(!AllowControlledUpdater(&package, &zip, parts));
+        assert(hasLog(errors, "J706F: OTA requires installed device state"));
+        assert(parts.empty());
+    }
+    // Corrupt payload hash and compressed payload are invalid OTA payloads.
+    resetAllow();
+    {
+        ZipArchive zip;
+        Package package;
+        std::vector<std::string> parts;
+        addValidOta(zip, package, "J706F");
+        package.data.back() = 'Q';
+        assert(!AllowControlledUpdater(&package, &zip, parts));
+        assert(hasLog(errors, "J706F: invalid OTA payload"));
+        assert(parts.empty());
+    }
+    resetAllow();
+    {
+        ZipArchive zip;
+        Package package;
+        std::vector<std::string> parts;
+        addValidOta(zip, package, "J706F");
+        zip.entries["payload.bin"].method = 1;
+        assert(!AllowControlledUpdater(&package, &zip, parts));
+        assert(hasLog(errors, "J706F: invalid OTA payload"));
+        assert(parts.empty());
+    }
+    // Malformed manifest without a PartitionUpdate is rejected.
+    resetAllow();
+    {
+        ZipArchive zip;
+        Package package;
+        std::vector<std::string> parts;
+        addValidOta(zip, package, "J706F");
+        const std::string manifest("\x18\x80\x20", 3);
+        std::string metadata = "CrAU";
+        appendBe64(metadata, 2);
+        appendBe64(metadata, manifest.size());
+        appendBe32(metadata, 0);
+        metadata += manifest;
+        const std::string payload = metadata + std::string(150000, 'P');
+        zip.entries.clear();
+        addEntry(zip, "payload.bin", payload);
+        zip.entries["payload.bin"].offset = 0;
+        package.data.assign(payload.begin(), payload.end());
+        addEntry(zip, AB_OTA, makeOtaProps(payload, metadata));
+        addEntry(zip, "META-INF/com/android/metadata",
+                 "ota-type=AB\npre-device=J706F\n");
+        assert(!AllowControlledUpdater(&package, &zip, parts));
+        assert(hasLog(errors, "J706F: invalid OTA payload"));
+        assert(parts.empty());
     }
 
     // Mixed update-binary + payload.bin is always rejected as an OTA layout.
@@ -988,11 +1155,13 @@ int main() {
     {
         ZipArchive zip;
         Package package;
+        std::vector<std::string> parts;
         addValidOta(zip, package, "J706F");
         addEntry(zip, UPDATE_BINARY_NAME, "updater");
-        assert(!AllowControlledUpdater(&package, &zip));
+        assert(!AllowControlledUpdater(&package, &zip, parts));
         assert(hasLog(errors, "J706F: unsupported OTA package layout"));
         assert(!hasLog(infos, "J706F: controlled update-binary ZIP allowed"));
+        assert(parts.empty());
     }
     return 0;
 }
@@ -1120,15 +1289,28 @@ class Beta52PolicyTest(unittest.TestCase):
             "J706F: controlled update-binary ZIP allowed",
             "J706F: ZIP installation denied on unexpected device",
             "J706F: OTA envelope verified, installation disabled",
+            "J706F: controlled A/B payload.bin OTA allowed",
             "J706F: OTA device mismatch",
             "J706F: unsupported OTA package layout",
         ):
             self.assertIn(marker, ALLOW_FUNCTIONS)
-        self._compile_run(
-            ALLOW_HARNESS,
-            extra=("-Wno-deprecated-declarations",),
-            libs=("-lcrypto",),
-        )
+        with tempfile.TemporaryDirectory() as tmp:
+            inc = Path(tmp) / "sys"
+            inc.mkdir()
+            (inc / "system_properties.h").write_text(
+                "#pragma once\n"
+                "#define PROP_VALUE_MAX 92\n"
+                'extern "C" int __system_property_get(const char* name, char* value);\n'
+            )
+            binary = Path(tmp) / "allow_test"
+            subprocess.run(
+                ["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                 "-Wno-deprecated-declarations",
+                 "-I", str(ROOT / "bootctrl"), "-I", tmp,
+                 "-x", "c++", "-", "-lcrypto", "-o", str(binary)],
+                input=ALLOW_HARNESS, text=True, check=True,
+            )
+            subprocess.run([str(binary)], check=True)
 
     def test_restore_storage_gate_source_and_harness(self):
         restore_added = patch_added_region(
@@ -1169,27 +1351,36 @@ class Beta52PolicyTest(unittest.TestCase):
 
     def test_run_update_binary_patch_invariants(self):
         updater = patch_reconstructed(
-            "static int Run_Update_Binary(const char *path",
+            "static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype,\n",
             "\n+namespace {",
         )
-        denied_at = updater.index("if (ztype != UPDATE_BINARY_ZIP_TYPE)")
+        denied_at = updater.index(
+            "if (ztype != UPDATE_BINARY_ZIP_TYPE && ztype != AB_OTA_ZIP_TYPE)")
         pre_log_at = updater.index("J706F: non-updater ZIP execution denied")
         pre_check_at = updater.index("if (!EnforceProtectedPartitionsRo())")
         pre_fail_log_at = updater.index(
             "J706F: partition protection check failed before ZIP install")
+        guard_at = updater.index("j706f::ScopedOtaSlotUnlock otaGuard;")
+        unlock_at = updater.index("otaGuard.unlock(otaPartitions)")
         pipe_at = updater.index("pipe(pipe_fd);")
         self.assertLess(denied_at, pre_log_at)
         self.assertLess(pre_log_at, pre_check_at)
         self.assertLess(pre_check_at, pre_fail_log_at)
-        self.assertLess(pre_fail_log_at, pipe_at)
+        self.assertLess(pre_fail_log_at, guard_at)
+        self.assertLess(guard_at, unlock_at)
+        self.assertLess(unlock_at, pipe_at)
+        self.assertIn("J706F: OTA slot unlock failed", updater)
+        self.assertIn("J706F: OTA slot relock failed", updater)
 
         wait_at = updater.index("int waitrc = TWFunc::Wait_For_Child")
+        ota_relock_at = updater.index("otaGuard.relock();", wait_at)
         relock_at = updater.index(
             "const bool relocked = EnforceProtectedPartitionsRo();", wait_at)
         post_log_at = updater.index(
             "J706F: partition protection check failed after ZIP install", relock_at)
         waitrc_at = updater.index("if (waitrc != 0)", wait_at)
-        self.assertLess(wait_at, relock_at)
+        self.assertLess(wait_at, ota_relock_at)
+        self.assertLess(ota_relock_at, relock_at)
         self.assertLess(relock_at, post_log_at)
         self.assertLess(post_log_at, waitrc_at)
         self.assertIn(
@@ -1198,6 +1389,8 @@ class Beta52PolicyTest(unittest.TestCase):
             "\t\tLOGERR(\"J706F: partition protection check failed after ZIP install\\n\");\n"
             "\t\treturn INSTALL_ERROR;\n"
             "\t}\n"
+            "\tif (!otaRelocked)\n"
+            "\t\treturn INSTALL_ERROR;\n"
             "\tif (waitrc != 0)",
             updater,
         )

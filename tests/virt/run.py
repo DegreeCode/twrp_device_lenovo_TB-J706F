@@ -227,6 +227,7 @@ def main():
         extra["bad.zip"] = extra["good.zip"][:-32]
         if args.policy_only:
             extra["policy.sh"] = (HERE / "policy.sh").read_bytes()
+            extra.update(packages((HERE / "updater.sh").read_bytes()))
         else:
             extra["ota.sh"] = (HERE / "ota.sh").read_bytes()
             extra.update(packages((HERE / "updater.sh").read_bytes()))

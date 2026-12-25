@@ -13,10 +13,10 @@ echo '0000000000000000000000000000000000000000000000000000000000000000  boot.emm
 timeout 60 twrp restore "$folder" B >/tmp/restore-denied 2>&1 || true
 grep 'J706F: missing or invalid raw restore digest' /tmp/recovery.log
 mv /tmp/orig.sha2 "$folder/boot.emmc.win.sha2"
-# A/B OTA payload must stay blocked.
-timeout 60 twrp install /ota-valid.zip >/tmp/ota-denied 2>&1 || true
-grep 'J706F: OTA envelope verified, installation disabled' /tmp/recovery.log
-grep 'J706F: ZIP installation blocked by read-only policy' /tmp/recovery.log
+# Controlled A/B OTA payload is allowed on real J706F with scoped slot unlock/relock.
+timeout 60 twrp install /ota-valid.zip >/tmp/ota-allowed 2>&1 || true
+grep 'J706F: controlled A/B payload.bin OTA allowed' /tmp/recovery.log
+test "$(blockdev --getro /dev/block/by-name/boot_b)" = 1
 # Controlled non-OTA update-binary ZIP runs while preserving 33-partition RO locks.
 timeout 60 twrp install /good.zip
 grep 'J706F: controlled update-binary ZIP allowed' /tmp/recovery.log

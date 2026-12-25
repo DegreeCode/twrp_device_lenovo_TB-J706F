@@ -75,7 +75,8 @@ def check_alpha3(files):
     print('Verified landscape theme and both GT7386 configuration paths.')
 
 
-def check_dynamic_partitions(files, usb_otg, media, backups, flash_os=False):
+def check_dynamic_partitions(files, usb_otg, media, backups, flash_os=False,
+                             writable_media=False):
     require(b'ro.boot.dynamic_partitions=true\n' in files['prop.default'], 'dynamic partitions')
     require(b'service lpdumpd /system/bin/lpdumpd' in files['system/etc/init/lpdumpd.rc'],
             'lpdump binder service')
@@ -86,6 +87,8 @@ def check_dynamic_partitions(files, usb_otg, media, backups, flash_os=False):
     fstab = files['system/etc/recovery.fstab']
     if media:
         expected = (ROOT / 'recovery/recovery.fstab').read_bytes()
+        if not writable_media:
+            expected = expected.replace(b'rw,nosuid,nodev', b'ro,nosuid,nodev')
         if not backups:
             require(hashlib.sha256(fstab).hexdigest() ==
                     'c924f88e57669a1be762fc5efa664bc3dfcfb9c185bebc0771f51c9f3ae4e4a8', 'pre-backup recovery fstab')
@@ -100,11 +103,13 @@ def check_dynamic_partitions(files, usb_otg, media, backups, flash_os=False):
         require(hashlib.sha256(fstab).hexdigest() ==
                 'be938d0e8515a27e661a31d3f995b749aae994fa18f7614da1d1e9d947d90638',
                 'Alpha 4 recovery fstab')
-    check_partition_map(fstab.decode(), usb_otg, media, backups, flash_os)
+    check_partition_map(fstab.decode(), usb_otg, media, backups, flash_os,
+                        writable_media=writable_media)
     print('Verified active-slot fstab, logical mount policy, lpdump and fastbootd.')
 
 
-def check_partition_map(text, usb_otg=False, media=False, backups=False, flash_os=False):
+def check_partition_map(text, usb_otg=False, media=False, backups=False, flash_os=False,
+                        writable_media=False):
     logical = {'system', 'system_ext', 'vendor', 'product'}
     physical = {'boot', 'recovery', 'dtbo', 'vbmeta', 'vbmeta_system'}
     seen = set()
@@ -119,7 +124,8 @@ def check_partition_map(text, usb_otg=False, media=False, backups=False, flash_o
                 hosts['/devices/platform/soc/8804000.sdhci/mmc_host/mmc0/*'] = '/external_sd'
             require(hosts.get(device) == mount and fs == 'vfat', 'unexpected removable host')
             name = mount.removeprefix('/')
-            require(options == 'ro,nosuid,nodev' and
+            expected_options = 'rw,nosuid,nodev' if writable_media else 'ro,nosuid,nodev'
+            require(options == expected_options and
                     flags == 'wait,removable,storage,backup=0,wipeingui=0,canbewiped=0',
                     'removable mount policy')
         elif fields[0] in logical:
@@ -226,9 +232,10 @@ def check(args, tmp):
     beta4 = int(args.version.rsplit("-", 1)[1]) if args.version.startswith("beta4-") else 0
     beta5 = int(args.version.rsplit("-", 1)[1]) if args.version.startswith("beta5-") else 0
     beta6 = int(args.version.rsplit("-", 1)[1]) if args.version.startswith("beta6-") else 0
-    v1_0 = args.version in ("v1.0", "v1.0.1", "v1.0.2")
-    v1_0_1 = args.version in ("v1.0.1", "v1.0.2")
-    v1_0_2 = args.version == "v1.0.2"
+    v1_0 = args.version in ("v1.0", "v1.0.1", "v1.0.2", "v1.1.0")
+    v1_0_1 = args.version in ("v1.0.1", "v1.0.2", "v1.1.0")
+    v1_0_2 = args.version in ("v1.0.2", "v1.1.0")
+    v1_1 = args.version == "v1.1.0"
     if v1_0:
         beta6 = 3
     if v1_0_1:
@@ -424,6 +431,28 @@ def check(args, tmp):
                 b'J706F: controlled factory reset' in recovery and
                 b'J706F: controlled format data' in recovery,
                 'missing controlled wipe/format policy')
+    if v1_1:
+        tools += ("update_engine_sideload",)
+        zui_pins = (ROOT / "recovery/root/j706f-zui14.sha256").read_bytes()
+        require(files["system/etc/j706f-zui14.sha256"] == zui_pins,
+                "unexpected ZUI 14 pins")
+        zui_lines = zui_pins.decode().splitlines()
+        require(len(zui_lines) == 30, "expected 30 ZUI 14 vendor pins")
+        for line in zui_lines:
+            zui_hex, zui_name = line.split()
+            require(re.fullmatch(r"[0-9a-f]{64}", zui_hex) and
+                    zui_name.startswith("/vendor/") and
+                    zui_name.lstrip("/") not in files,
+                    "invalid ZUI 14 vendor pin")
+        rc_text = files["init.recovery.qcom.rc"].decode()
+        require(re.search(
+            r"^service j706f-keymaster-41 /vendor/bin/hw/android\.hardware\.keymaster@4\.1-service-qti\n"
+            r"    disabled\n    oneshot\n    user system\n    group system drmrpc\n"
+            r"    setenv LD_LIBRARY_PATH /system/lib64:/vendor/lib64:/vendor/lib64/hw\n"
+            r"    seclabel u:r:recovery:s0",
+            rc_text, re.M), "missing Keymaster 4.1 service")
+        require(b"J706F: controlled A/B payload.bin OTA allowed" in recovery,
+                "missing controlled A/B OTA policy")
     check_dependencies(files, tmp / 'elf', tools, extra_paths)
     props = files['prop.default']
     require(b'ro.product.vendor.device=J706F\n' in props, 'device')
@@ -436,7 +465,8 @@ def check(args, tmp):
                 '6010e65174aef1ccb13f906ff92e694b0009309e6e13b73e39dbf95c3e99bd0a',
                 'Alpha 2-4 USB init')
     if dynamic:
-        check_dynamic_partitions(files, usb_otg, media, beta >= 2, beta5 >= 1)
+        check_dynamic_partitions(files, usb_otg, media, beta >= 2, beta5 >= 1,
+                                 writable_media=v1_1)
     else:
         require(hashlib.sha256(files['system/etc/recovery.fstab']).hexdigest() ==
                 'a25cc17bd3fd45636a56314faddd878c8ebd88d7dcc4fe38cafc279e6e316fb9',
@@ -448,7 +478,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5', 'beta1-6', 'beta1-7', 'beta1-8', 'beta1-9', 'beta1-10', 'beta1-11', 'beta2-1', 'beta2-2', 'beta2-3', 'beta2-4', 'beta2-5', 'beta2-6', 'beta2-7', 'beta2-8', 'beta2-9', 'beta2-10', 'beta3-1', 'beta3-2', 'beta3-3', 'beta3-4', 'beta3-5', 'beta3-6', 'beta3-7', 'beta3-8', 'beta3-9', 'beta3-10', 'beta3-11', 'beta3-13', 'beta3-14', 'beta4-1', 'beta4-2', 'beta4-3', 'beta4-4', 'beta5-1', 'beta5-2', 'beta6-1', 'beta6-2', 'beta6-3', 'v1.0', 'v1.0.1', 'v1.0.2'], default='v1.0.2')
+    parser.add_argument('--version', choices=['alpha2', 'alpha3', 'alpha4', 'alpha5', 'alpha5-hal1', 'alpha5-media1', 'alpha5-media2', 'beta1-1', 'beta1-2', 'beta1-3', 'beta1-4', 'beta1-5', 'beta1-6', 'beta1-7', 'beta1-8', 'beta1-9', 'beta1-10', 'beta1-11', 'beta2-1', 'beta2-2', 'beta2-3', 'beta2-4', 'beta2-5', 'beta2-6', 'beta2-7', 'beta2-8', 'beta2-9', 'beta2-10', 'beta3-1', 'beta3-2', 'beta3-3', 'beta3-4', 'beta3-5', 'beta3-6', 'beta3-7', 'beta3-8', 'beta3-9', 'beta3-10', 'beta3-11', 'beta3-13', 'beta3-14', 'beta4-1', 'beta4-2', 'beta4-3', 'beta4-4', 'beta5-1', 'beta5-2', 'beta6-1', 'beta6-2', 'beta6-3', 'v1.0', 'v1.0.1', 'v1.0.2', 'v1.1.0'], default='v1.1.0')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:

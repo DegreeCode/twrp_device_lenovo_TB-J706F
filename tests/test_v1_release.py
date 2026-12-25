@@ -1,4 +1,4 @@
-"""Release v1.0.2 invariants: version wiring, Korean language pack, virt suite alignment, docs, and tools."""
+"""Release v1.1.0 invariants: version wiring, Korean language pack, virt suite alignment, docs, and tools."""
 
 from pathlib import Path
 import py_compile
@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class V1ReleaseTest(unittest.TestCase):
     def test_v1_version_and_verifier(self):
         board = (ROOT / "BoardConfig.mk").read_text()
-        self.assertIn("TW_DEVICE_VERSION := J706F-v1.0.2\n", board)
+        self.assertIn("TW_DEVICE_VERSION := J706F-v1.1.0\n", board)
         self.assertIn("TW_EXTRA_LANGUAGES := true\n", board)
 
         verifier = (ROOT / "verify_source.py").read_text()
@@ -23,11 +23,14 @@ class V1ReleaseTest(unittest.TestCase):
         self.assertIn("'v1.0'", choice_line)
         self.assertIn("'v1.0.1'", choice_line)
         self.assertIn("'v1.0.2'", choice_line)
-        self.assertIn("default='v1.0.2'", choice_line)
-        self.assertIn('v1_0 = args.version in ("v1.0", "v1.0.1", "v1.0.2")', verifier)
-        self.assertIn('v1_0_1 = args.version in ("v1.0.1", "v1.0.2")', verifier)
-        self.assertIn('v1_0_2 = args.version == "v1.0.2"', verifier)
+        self.assertIn("'v1.1.0'", choice_line)
+        self.assertIn("default='v1.1.0'", choice_line)
+        self.assertIn('v1_0 = args.version in ("v1.0", "v1.0.1", "v1.0.2", "v1.1.0")', verifier)
+        self.assertIn('v1_0_1 = args.version in ("v1.0.1", "v1.0.2", "v1.1.0")', verifier)
+        self.assertIn('v1_0_2 = args.version in ("v1.0.2", "v1.1.0")', verifier)
+        self.assertIn('v1_1 = args.version == "v1.1.0"', verifier)
         self.assertIn("if v1_0:\n        beta6 = 3", verifier)
+        self.assertIn("writable_media=v1_1", verifier)
 
     def test_korean_language_pack_complete_and_valid(self):
         ko_path = ROOT / "recovery/root/twres/languages/ko.xml"
@@ -70,7 +73,7 @@ class V1ReleaseTest(unittest.TestCase):
         self.assertIn(marker, suite)
         self.assertIn(marker, policy)
         self.assertIn("J706F: controlled update-binary ZIP allowed", policy)
-        self.assertIn("J706F: OTA envelope verified, installation disabled", policy)
+        self.assertIn("J706F: controlled A/B payload.bin OTA allowed", policy)
         self.assertIn("j706f-wipe --check-policy", policy)
         self.assertIn("J706F: controlled factory reset failed:", policy)
         self.assertIn("fscrypt_v1_parser=ready", isolation)
@@ -86,8 +89,11 @@ class V1ReleaseTest(unittest.TestCase):
 
         readme = (ROOT / "README.md").read_text()
         for required in (
-            "J706F-v1.0.2",
-            "verify_source.py --version v1.0.2",
+            "J706F-v1.1.0",
+            "verify_source.py --version v1.1.0",
+            "ScopedOtaSlotUnlock",
+            "persistent.sqlite",
+            "/external_sd",
             "ALLOW_MISSING_DEPENDENCIES=true",
             "j706f-bootctl",
             "j706f-profile",

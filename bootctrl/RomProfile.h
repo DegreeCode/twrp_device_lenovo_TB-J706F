@@ -572,21 +572,17 @@ inline RomProfileResult detectRomProfile(const std::string& vendor_root,
         result.profile_id = "row_a11_s630601";
         result.pin_mode = "strict_sha256";
         result.pin_file = etc_root + "/j706f-row.sha256";
-    } else if (result.vendor_sdk >= 31 && result.vendor_sdk <= 32 &&
-               (startsWith(result.vendor_incremental, "TB-J706F") ||
-                result.vendor_release == "12" ||
-                containsCI(result.vendor_incremental, "zui") ||
-                containsCI(fingerprint, "zui"))) {
+    } else if ((result.vendor_sdk >= 31 && result.vendor_sdk <= 32 &&
+                (startsWith(result.vendor_incremental, "TB-J706F") ||
+                 result.vendor_release == "12" ||
+                 containsCI(result.vendor_incremental, "zui") ||
+                 containsCI(fingerprint, "zui"))) ||
+               (result.vendor_sdk == 30 &&
+                (!propValue(props, "ro.vendor.config.zui.devicetype").empty() ||
+                 startsWith(result.vendor_incremental, "14.") ||
+                 containsCI(fingerprint, "J706F_PRC") ||
+                 containsCI(fingerprint, ":12/")))) {
         result.profile_id = "zui14_a12";
-        const std::string zuiPin = etc_root + "/j706f-zui14.sha256";
-        struct stat pinStat {};
-        if (stat(zuiPin.c_str(), &pinStat) == 0 && S_ISREG(pinStat.st_mode)) {
-            result.pin_mode = "strict_sha256";
-            result.pin_file = zuiPin;
-        } else {
-            result.pin_mode = "dynamic_elf_verified";
-            result.pin_file.clear();
-        }
     } else {
         result.profile_id = "custom_rom";
         result.pin_mode = "dynamic_elf_verified";
@@ -662,6 +658,23 @@ inline RomProfileResult detectRomProfile(const std::string& vendor_root,
         result.hal_gatekeeper = "unknown";
     }
 
+    // Static ZUI 14 pinning is only for the verified 14.0.280_230626 /
+    // Keymaster 4.0 pair with the pin file present. Keymaster 4.1 and every
+    // other ZUI 14 build use dynamic ELF verification instead.
+    if (result.profile_id == "zui14_a12") {
+        const std::string zuiPin = etc_root + "/j706f-zui14.sha256";
+        struct stat pinStat {};
+        if (result.vendor_incremental == "14.0.280_230626" &&
+            result.hal_keymaster == "hidl_4_0" &&
+            stat(zuiPin.c_str(), &pinStat) == 0 && S_ISREG(pinStat.st_mode)) {
+            result.pin_mode = "strict_sha256";
+            result.pin_file = zuiPin;
+        } else {
+            result.pin_mode = "dynamic_elf_verified";
+            result.pin_file.clear();
+        }
+    }
+
     // Verify required ARM64 ELF binaries for the detected HAL stack.
     std::vector<std::string> required;
     const bool hidlKeymaster = result.hal_keymaster == "hidl_4_0" ||
@@ -695,8 +708,6 @@ inline RomProfileResult detectRomProfile(const std::string& vendor_root,
     // Fail-closed reason precedence for unsupported or unverified profiles.
     if (result.hal_keymaster == "aidl_keymint") {
         result.reason = "keymint_aidl_not_yet_supported";
-    } else if (result.hal_keymaster == "hidl_4_1") {
-        result.reason = "keymaster_4_1_not_yet_supported";
     } else if (result.metadata_encryption != "none") {
         result.reason = "metadata_encryption_not_yet_supported";
     } else if ((result.data_fs != "f2fs" && result.data_fs != "ext4") ||
@@ -704,7 +715,8 @@ inline RomProfileResult detectRomProfile(const std::string& vendor_root,
         result.reason = "unsupported_data_fs";
     } else if (!result.elf_verified) {
         result.reason = "hal_elf_verification_failed";
-    } else if (result.hal_keymaster != "hidl_4_0") {
+    } else if (result.hal_keymaster != "hidl_4_0" &&
+               result.hal_keymaster != "hidl_4_1") {
         result.reason = "keymaster_hal_unknown";
     } else if (result.hal_gatekeeper != "hidl_1_0") {
         result.reason = "gatekeeper_hal_unknown";
@@ -713,7 +725,8 @@ inline RomProfileResult detectRomProfile(const std::string& vendor_root,
         result.profile_id != "unknown" && result.elf_verified &&
         (result.data_fs == "f2fs" || result.data_fs == "ext4") &&
         !result.data_mount_opts.empty() && result.metadata_encryption == "none" &&
-        result.hal_keymaster == "hidl_4_0" &&
+        (result.hal_keymaster == "hidl_4_0" ||
+         result.hal_keymaster == "hidl_4_1") &&
         result.hal_gatekeeper == "hidl_1_0";
     if (!result.unlock_supported && result.reason.empty()) {
         result.reason = "profile_rejected";

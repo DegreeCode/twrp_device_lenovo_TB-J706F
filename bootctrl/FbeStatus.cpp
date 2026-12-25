@@ -117,11 +117,14 @@ static bool checkHardware() {
     using android::hardware::keymaster::V4_0::IKeymasterDevice;
     using android::hardware::keymaster::V4_0::SecurityLevel;
     using android::hardware::hidl_string;
-    for (const char* name : {"init.svc.j706f-keymaster", "init.svc.j706f-gatekeeper"}) {
-        char value[PROPERTY_VALUE_MAX]{};
-        property_get(name, value, "");
-        if (strcmp(value, "running")) return false;
-    }
+    char km40[PROPERTY_VALUE_MAX]{};
+    char km41[PROPERTY_VALUE_MAX]{};
+    char gatekeeper[PROPERTY_VALUE_MAX]{};
+    property_get("init.svc.j706f-keymaster", km40, "");
+    property_get("init.svc.j706f-keymaster-41", km41, "");
+    property_get("init.svc.j706f-gatekeeper", gatekeeper, "");
+    if (strcmp(km40, "running") != 0 && strcmp(km41, "running") != 0) return false;
+    if (strcmp(gatekeeper, "running") != 0) return false;
     auto gate = IGatekeeper::tryGetService("default");
     auto km = IKeymasterDevice::tryGetService("default");
     if (!gate || !km || !gate->ping().isOk()) return false;

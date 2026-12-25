@@ -63,7 +63,7 @@ LOCAL_MODULE_TAGS := optional
 LOCAL_MULTILIB := 64
 LOCAL_MODULE_PATH := $(TARGET_RECOVERY_ROOT_OUT)/system/bin
 LOCAL_SRC_FILES := DecryptData.cpp
-LOCAL_C_INCLUDES := external/sqlite/dist
+LOCAL_C_INCLUDES := $(LOCAL_PATH) external/sqlite/dist
 LOCAL_CPPFLAGS := -Wall -Wextra -Werror -std=c++17
 LOCAL_SHARED_LIBRARIES := android.hardware.gatekeeper@1.0 android.hardware.keymaster@4.0 \
     libhidlbase libutils libcutils libbase libcrypto libsqlite.recovery

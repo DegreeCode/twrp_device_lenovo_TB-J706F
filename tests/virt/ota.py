@@ -16,7 +16,8 @@ def properties(data, metadata):
 
 
 def packages(updater):
-    manifest = b"\x18\x80\x20"
+    inner = b"\x0a\x04boot"
+    manifest = b"\x18\x80\x20" + b"\x6a" + bytes([len(inner)]) + inner
     metadata = struct.pack(">4sQQI", b"CrAU", 2, len(manifest), 0) + manifest
     data = metadata + bytes(150000)
     fields = "ota-type=AB\npre-device=J706F\n"

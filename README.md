@@ -1,6 +1,6 @@
-# Unofficial TWRP 12.1 for Lenovo TB-J706F (`J706F-v1.0.2`)
+# Unofficial TWRP 12.1 for Lenovo TB-J706F (`J706F-v1.1.0`)
 
-Unofficial device tree and safety-hardened recovery stack for the **Lenovo Tab P11 Pro (`TB-J706F`, Qualcomm SM7150 / Snapdragon 730G)**, built on TWRP 12.1 and verified on **S630601 ROW (Android 11)** with multi-ROM profile support.
+Unofficial device tree and safety-hardened recovery stack for the **Lenovo Tab P11 Pro (`TB-J706F`, Qualcomm SM7150 / Snapdragon 730G)**, built on TWRP 12.1 and verified on **S630601 ROW (Android 11)** plus ZUI 14 / Android 12+ custom-ROM profile support.
 
 ## Architecture & Security Model
 
@@ -9,8 +9,9 @@ Unofficial device tree and safety-hardened recovery stack for the **Lenovo Tab P
   - **19 Permanent Protected Partitions (never unlocked or wiped)**: `persist`, `ssd`, `keystore`, `frp`, `fpinfo`, `lenovocust`, `lenovoraw`, `cdt`, `ddr`, `devinfo`, `dip`, `spunvm`, `limits`, `uefivarstore`, `secdata`, `modemst1`, `modemst2`, `fsg`, `fsc`.
   - **3 Private OS State Partitions**: `userdata`, `metadata`, `misc` (isolated from `recovery.fstab`; `userdata`/`metadata` only unlockable via `ScopedWipeUnlock` inside `controlledFactoryReset` / `controlledFormatData` after fail-closed FBE key eviction).
   - **Controlled OS Writes**: Active-slot `/boot`, `/recovery`, and `/dtbo` support verified `Flash_Image` (boot/recovery header v2, DTBO `0xd7b7ab1e`) and SHA-256 + `.j706f-*` identity-bound raw backup/restore (including `/tmp` and `/sdcard` without removable media) via RAII `ScopedBlockWriteUnlock`.
-- **Controlled ZIP & ADB Sideload**: Standard `update-binary` ZIPs and `adb sideload` run on `J706F` with unconditional pre/post 33-partition `BLKROSET=1` enforcement; A/B `payload.bin` envelopes are verified (`CrAU` v2 + device match) and blocked from installation.
-- **Read-Only FBE Decryption & Multi-ROM Profiles**: Hardware-backed Keymaster 4.0 / Gatekeeper 1.0 read-only `/data` decryption (PIN / pattern / password, `/sdcard` RO bind + MTP exposure, automatic key eviction on lock/cancel), driven by `j706f-profile` (`row_a11_s630601` strict 30-file SHA-256 pinning default, plus fail-closed `zui14_a12` and `custom_rom` VINTF/UFS-fstab/ARM64-ELF verification).
+- **Controlled ZIP & ADB Sideload**: Standard `update-binary` ZIPs and `adb sideload` run on `J706F` with unconditional pre/post 33-partition `BLKROSET=1` enforcement. Controlled A/B `payload.bin` OTA ZIPs are accepted only on real `J706F` devices after `CrAU` v2 envelope/hash checks and a strict `DeltaArchiveManifest` allowlist scan (OS partitions only); the inactive slot + `super` are unblocked through RAII `ScopedOtaSlotUnlock` for the updater run and relocked before the 33-partition read-only check. Lab mode remains read-only.
+- **Controlled Writable Removable Storage**: `/external_sd` and `/usb-otg` are mounted `rw,nosuid,nodev` on the two allowlisted ROW host controllers so GUI backups can target microSD and USB-C OTG directly; internal `/data` and `/sdcard` remain read-only, and logical partitions stay `ro,noload`.
+- **Read-Only FBE Decryption & Multi-ROM Profiles**: Hardware-backed Keymaster HIDL 4.0 / 4.1 + Gatekeeper 1.0 read-only `/data` decryption (PIN / pattern / password, `/sdcard` RO bind + MTP exposure, automatic key eviction on lock/cancel), driven by `j706f-profile` (`row_a11_s630601` strict 30-file SHA-256 pinning default, plus `zui14_a12` with strict 30-entry `j706f-zui14.sha256` vendor pinning — including ZUI 14.0.280 frozen SDK 30 vendor detection — and fail-closed `custom_rom` VINTF/UFS-fstab/ARM64-ELF verification). Android 11 legacy flat keystore blobs are preferred, with read-only `?immutable=1` fallback to Android 12+ Keystore 2.0 `persistent.sqlite` (`synthetic_password_<hex>`), including fail-closed rejection of super-encrypted `blobmetadata`. AIDL KeyMint and `metadata_encryption` profiles remain fail-closed.
 - **SM7150 UFS A/B Boot Control**: Dynamic Primary + Backup GPT validation (`alt_lba - 4`), Qualcomm Type GUID swap + attribute updates preserving non-A/B factory entries, 40-byte `UFS_IOCTL_QUERY` `bBootLunEn` switching, transactional rollback, and fail-closed `populated()` + `xbl` checks.
 - **Dynamic CPU Thermal Sensor (`ThermalPolicy.h`)**: Resolves live Qualcomm SM7150 TSENS CPU thermal zones (`cpu-1-*-usr`, `cpuss-*-usr`, `cpu-0-*-usr`) by sysfs `type`, ignoring the dummy `pm6150-tz` zone (`thermal_zone0`, fixed 37°C), with thread-safe `CLOCK_MONOTONIC` caching and signed base-10 rounding.
 - **Korean Language Pack (`twres/languages/ko.xml`)**: Full Korean UI translation bundled with `TW_EXTRA_LANGUAGES := true` (`DroidSansFallback.ttf` Hangul glyph support), selectable from Settings → Language.
@@ -56,7 +57,7 @@ python3 -B "$DEVICE/build.py" --prepare \
     --tools "$BUILD_ROOT/system/tools/mkbootimg" --out "$BUILD_ROOT/out"
 ```
 
-Build and verify the `v1.0.2` recovery image:
+Build and verify the `v1.1.0` recovery image:
 
 ```bash
 cd "$BUILD_ROOT"
@@ -68,7 +69,7 @@ mka recoveryimage
 # Host unit tests and image verifier
 cd "$DEVICE_TREE"
 python3 -m unittest discover -v tests
-python3 verify_source.py --version v1.0.2 \
+python3 verify_source.py --version v1.1.0 \
     --stock "$STOCK" \
     --image "$BUILD_ROOT/out/target/product/J706F/recovery.img" \
     --tools /path/to/avb-and-mkbootimg-tools
@@ -78,9 +79,9 @@ The output image is `out/target/product/J706F/recovery.img`.
 
 ## Known Limitations
 
-- **Removable Hardware Unverified**: Physical microSD hotplug, USB-C OTG host mode, and Lenovo stylus pen input have not been verified on physical accessories (RAM-backed media fixtures passed in QEMU).
-- **A/B `payload.bin` OTA & Slot B**: `payload.bin` OTA installation remains disabled by policy; switching to slot B fails closed (`J706F: target slot not populated`) until slot B's `super` logical partitions (`system_b`, `system_ext_b`, `product_b`, `vendor_b`) are populated.
-- **KeyMint AIDL / Metadata Encryption**: Profiles detecting KeyMint AIDL or `metadata_encryption` fail closed cleanly rather than attempting unverified decryption.
+- **Removable Hardware Unverified**: Writable `/external_sd` and `/usb-otg` mount policy is implemented and host-verified; physical microSD hotplug, USB-C OTG host mode, and Lenovo stylus pen input still require validation on physical accessories (RAM-backed media fixtures passed in QEMU).
+- **A/B `payload.bin` OTA & Slot B**: Controlled A/B `payload.bin` OTA installation is implemented and host-verified (strict manifest allowlist, inactive-slot + `super` scoped unlock, post-install 33-partition relock), but real-device flashing and live slot B switching remain pending until slot B is populated (`J706F: target slot not populated`). Lab mode keeps OTA installation disabled.
+- **KeyMint AIDL / Metadata Encryption**: Profiles detecting KeyMint AIDL or `metadata_encryption` still fail closed cleanly rather than attempting unverified decryption.
 
 ## Emergency Recovery Guide
 

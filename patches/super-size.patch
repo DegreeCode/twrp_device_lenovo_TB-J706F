@@ -4,14 +4,14 @@ index 383adca..0d1a35a 100644
 +++ b/Android.mk
 @@ -98,6 +98,7 @@ ifneq ($(TARGET_RECOVERY_REBOOT_SRC),)
  endif
- 
+
  LOCAL_MODULE := recovery
 +LOCAL_C_INCLUDES += device/lenovo/J706F/bootctrl
- 
+
  RECOVERY_API_VERSION := 3
  RECOVERY_FSTAB_VERSION := 2
 diff --git a/data.cpp b/data.cpp
-index 0078524..c3920a2 100644
+index 0078524..fe058c4 100644
 --- a/data.cpp
 +++ b/data.cpp
 @@ -28,6 +28,7 @@
@@ -146,12 +146,12 @@ index 0d09400..5f106cb 100755
  		DataManager::GetValue("tw_crypto_password", Password);
 +		DataManager::SetValue("tw_crypto_password", "");
 +		DataManager::SetValue("tw_crypto_display", "");
- 
+
  		if (DataManager::GetIntValue(TW_IS_FBE)) {  // for FBE
  			DataManager::GetValue("tw_crypto_user_id", userID);
 @@ -1794,6 +1804,11 @@ int GUIAction::flashimage(std::string arg __unused)
  	bool flag = true;
- 
+
  	operation_start("Flash Image");
 +	if (DataManager::GetIntValue("tw_flash_both_slots") != 0) {
 +		LOGERR("J706F: dual-slot image operation denied\n");
@@ -183,7 +183,7 @@ index 0d09400..5f106cb 100755
 +	operation_end(status);
 +	return status;
  }
- 
+
  int GUIAction::checkforapp(std::string arg __unused)
 diff --git a/mtp/ffs/MtpDevHandle.cpp b/mtp/ffs/MtpDevHandle.cpp
 index e22ba55..d843c83 100644
@@ -191,7 +191,7 @@ index e22ba55..d843c83 100644
 +++ b/mtp/ffs/MtpDevHandle.cpp
 @@ -60,7 +60,10 @@ int MtpDevHandle::sendEvent(mtp_event me) {
  }
- 
+
  int MtpDevHandle::start(bool /* ptp */) {
 -	mFd.reset(TEMP_FAILURE_RETRY(open(mtp_dev_path, O_RDWR)));
 +	// The legacy gadget is exclusive. The server already opened it
@@ -221,12 +221,12 @@ index c2ff0fe..546edc0 100755
 @@ -380,9 +380,6 @@ int OpenRecoveryScript::run_script_file(void) {
  				DataManager::SetValue("tw_action_text2", gui_parse_text("{@sideload}"));
  				install_cmd = -1;
- 
+
 -				int wipe_cache = 0;
 -				string result;
 -
  				gui_msg("start_sideload=Starting ADB sideload feature...");
- 
+
  				Device::BuiltinAction reboot_action = Device::REBOOT_BOOTLOADER;
 @@ -391,12 +388,9 @@ int OpenRecoveryScript::run_script_file(void) {
  					if (ret_val == -2)
@@ -269,17 +269,17 @@ index 184cb16..5c7d397 100755
  			if (fstab_version == 2 && Is_Super == false) {
 @@ -1584,6 +1590,8 @@ bool TWPartition::Is_File_System_Writable(void) {
  }
- 
+
  bool TWPartition::Mount(bool Display_Error) {
 +	if (j706f::privateMount(Mount_Point) || j706f::privateBlock(Primary_Block_Device))
 +		return false;
  	int exfat_mounted = 0;
  	unsigned int flags = Mount_Flags;
- 
+
 @@ -1595,6 +1603,7 @@ bool TWPartition::Mount(bool Display_Error) {
- 
+
  	Find_Actual_Block_Device();
- 
+
 +	if (j706f::privateBlock(Actual_Block_Device)) return false;
  	// Check the current file system before mounting
  	Check_FS_Type();
@@ -295,7 +295,7 @@ index 184cb16..5c7d397 100755
  				else
 @@ -1789,6 +1798,10 @@ bool TWPartition::ReMount_RW(bool Display_Error) {
  }
- 
+
  bool TWPartition::BlkDiscard() {
 +	if (j706f::permanentProtectedBlock(Actual_Block_Device) || j706f::privateBlock(Actual_Block_Device)) {
 +		LOGERR("J706F: discard blocked on protected partition\n");
@@ -306,7 +306,7 @@ index 184cb16..5c7d397 100755
  	cmd = "/system/bin/toybox blkdiscard " + Actual_Block_Device;
 @@ -1796,6 +1809,13 @@ bool TWPartition::BlkDiscard() {
  }
- 
+
  bool TWPartition::Wipe(string New_File_System) {
 +	if (j706f::permanentProtectedBlock(Mount_Point) || j706f::permanentProtectedBlock(Primary_Block_Device) ||
 +	    j706f::permanentProtectedBlock(Actual_Block_Device) || j706f::permanentProtectedBlock(Alternate_Block_Device) ||
@@ -317,10 +317,10 @@ index 184cb16..5c7d397 100755
 +	}
  	bool wiped = false, update_crypt = false, recreate_media = true;
  	int check;
- 
+
 @@ -2098,6 +2118,14 @@ bool TWPartition::Backup(PartitionSettings *part_settings, pid_t *tar_fork_pid)
  }
- 
+
  bool TWPartition::Restore(PartitionSettings *part_settings) {
 +	const bool allow_lab = j706f::lab() && Mount_Point == "/boot";
 +	const bool allow_device = !j706f::lab() &&
@@ -332,10 +332,10 @@ index 184cb16..5c7d397 100755
 +	}
  	TWFunc::GUI_Operation_Text(TW_RESTORE_TEXT, Display_Name, gui_parse_text("{@restoring_hdr}"));
  	LOGINFO("Restore filename is: %s/%s\n", part_settings->Backup_Folder.c_str(), Backup_FileName.c_str());
- 
+
 @@ -2154,6 +2182,15 @@ bool TWPartition::Decrypt(string Password) {
  }
- 
+
  bool TWPartition::Wipe_Encryption() {
 +	if (j706f::permanentProtectedBlock(Mount_Point) || j706f::permanentProtectedBlock(Primary_Block_Device) ||
 +	    j706f::permanentProtectedBlock(Actual_Block_Device) || j706f::permanentProtectedBlock(Alternate_Block_Device) ||
@@ -359,7 +359,7 @@ index 184cb16..5c7d397 100755
 +	const bool device_restore = !part_settings->adbbackup && part_settings->PM_Method == PM_RESTORE && !j706f::lab();
 +	bool write_unlocked = false;
 +	j706f::ScopedBlockWriteUnlock write_guard;
- 
+
  	if (part_settings->PM_Method == PM_BACKUP) {
  		srcfn = Actual_Block_Device;
 @@ -2815,25 +2856,59 @@ bool TWPartition::Raw_Read_Write(PartitionSettings *part_settings) {
@@ -389,14 +389,14 @@ index 184cb16..5c7d397 100755
 +			destfn = Actual_Block_Device;
  		}
  	}
- 
+
 -	src_fd = open(srcfn.c_str(), O_RDONLY | O_LARGEFILE);
 +	src_fd = open(srcfn.c_str(), O_RDONLY | O_LARGEFILE | (part_settings->PM_Method == PM_RESTORE ? (O_NOFOLLOW | O_CLOEXEC) : 0));
  	if (src_fd < 0) {
  		gui_msg(Msg(msg::kError, "error_opening_strerr=Error opening: '{1}' ({2})")(srcfn.c_str())(strerror(errno)));
  		return false;
  	}
- 
+
 -	dest_fd = open(destfn.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_LARGEFILE, S_IRUSR | S_IWUSR);
 +	// Check the same descriptor the copy loop will read.
 +	if (part_settings->PM_Method == PM_RESTORE &&
@@ -441,7 +441,7 @@ index 184cb16..5c7d397 100755
 +		LOGERR("J706F: raw sync failed: %s\n", strerror(errno));
 +		goto exit;
 +	}
- 
+
 -	if (!part_settings->adbbackup && part_settings->PM_Method == PM_BACKUP) {
 +	ret = true;
 +exit:
@@ -471,7 +471,7 @@ index 184cb16..5c7d397 100755
  		tw_set_default_metadata(destfn.c_str());
  		LOGINFO("Restored default metadata for %s\n", destfn.c_str());
  	}
- 
+
 -	ret = true;
 -exit:
 -	if (src_fd >= 0)
@@ -484,11 +484,11 @@ index 184cb16..5c7d397 100755
 +		LOGERR("J706F: raw restore interrupted. Target may be incomplete: %s\n", destfn.c_str());
  	return ret;
  }
- 
+
 @@ -3296,44 +3392,8 @@ uint64_t TWPartition::Get_Max_FileSize() {
  	return maxFileSize - 1;
  }
- 
+
 -bool TWPartition::Flash_Image(PartitionSettings *part_settings) {
 -	string Restore_File_System, full_filename;
 -
@@ -531,7 +531,7 @@ index 184cb16..5c7d397 100755
 +	LOGERR("J706F: direct image flashing disabled\n");
  	return false;
  }
- 
+
 diff --git a/partitionmanager.cpp b/partitionmanager.cpp
 index 2766b4c..9fc5855 100755
 --- a/partitionmanager.cpp
@@ -548,7 +548,7 @@ index 2766b4c..9fc5855 100755
 @@ -263,7 +265,48 @@ void inline Process_Keymaster_Version(TWPartition *ven, bool Display_Error) {
  	android::base::SetProperty(TW_KEYMASTER_VERSION_PROP, version.c_str());
  }
- 
+
 +// Apply the J706F inspection policy before creating any logical devices.
 +static bool ProtectJ706FPartitions() {
 +	const char* names[] = {
@@ -607,10 +607,10 @@ index 2766b4c..9fc5855 100755
 +				goto backup_error;
 +			}
  		}
- 
+
  		if (part_settings->Part->Has_SubPartition) {
 @@ -1068,7 +1119,7 @@ int TWPartitionManager::Cancel_Backup() {
- 
+
  int TWPartitionManager::Run_Backup(bool adbbackup) {
  	PartitionSettings part_settings;
 -	int partition_count = 0, disable_free_space_check = 0, skip_digest = 0;
@@ -621,7 +621,7 @@ index 2766b4c..9fc5855 100755
 @@ -1095,11 +1146,10 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
  	if (!Mount_Current_Storage(true))
  		return false;
- 
+
 -	DataManager::GetValue(TW_SKIP_DIGEST_GENERATE_VAR, skip_digest);
 -	if (skip_digest == 0)
 -		part_settings.generate_digest = true;
@@ -631,12 +631,12 @@ index 2766b4c..9fc5855 100755
 +	DataManager::SetValue(TW_USE_SHA2, 1);
 +	part_settings.generate_digest = true;
 +	LOGINFO("J706F: requiring SHA-256 backup digests\n");
- 
+
  	DataManager::GetValue(TW_BACKUPS_FOLDER_VAR, part_settings.Backup_Folder);
  	DataManager::GetValue(TW_BACKUP_NAME, Backup_Name);
 @@ -1181,7 +1231,7 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
  		disable_free_space_check = true;
- 
+
  	if (!disable_free_space_check) {
 -		if (free_space - (32 * 1024 * 1024) < total_bytes) {
 +		if (free_space < total_bytes || free_space - total_bytes < 32ULL * 1024 * 1024) {
@@ -646,7 +646,7 @@ index 2766b4c..9fc5855 100755
 @@ -1205,13 +1255,22 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
  		}
  	}
- 
+
 +	// Reject restores from unfinished local backup sets.
 +	const string pending = part_settings.Backup_Folder + "/.j706f-incomplete";
 +	if (!adbbackup) {
@@ -657,7 +657,7 @@ index 2766b4c..9fc5855 100755
 +		}
 +	}
  	DataManager::SetProgress(0.0);
- 
+
  	start_pos = 0;
  	end_pos = Backup_List.find(";", start_pos);
  	while (end_pos != string::npos && start_pos < Backup_List.size()) {
@@ -670,7 +670,7 @@ index 2766b4c..9fc5855 100755
 @@ -1224,6 +1283,11 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
  		end_pos = Backup_List.find(";", start_pos);
  	}
- 
+
 +	if (!adbbackup && (stop_backup.get_value() != 0 || unlink(pending.c_str()) != 0)) {
 +		LOGERR("J706F: backup set incomplete\n");
 +		return false;
@@ -682,7 +682,7 @@ index 2766b4c..9fc5855 100755
 @@ -1346,9 +1410,25 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
  	gui_msg("restore_started=[RESTORE STARTED]");
  	gui_msg(Msg("restore_folder=Restore folder: '{1}'")(Restore_Name));
- 
+
 -	if (!Mount_Current_Storage(true))
 -		return false;
 +	struct stat restore_dir = {};
@@ -697,7 +697,7 @@ index 2766b4c..9fc5855 100755
 +			return false;
 +		}
 +	}
- 
+
 +	struct stat pending = {};
 +	if (lstat((Restore_Name + "/.j706f-incomplete").c_str(), &pending) == 0 || errno != ENOENT) {
 +		LOGERR("J706F: refusing interrupted backup set\n");
@@ -738,12 +738,12 @@ index 2766b4c..9fc5855 100755
 +			return false;
 +		}
 +	}
- 
+
  	if (!Restore_List.empty()) {
  		end_pos = Restore_List.find(";", start_pos);
 @@ -1372,12 +1479,28 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
  				}
- 
+
  				string Full_Filename = part_settings.Backup_Folder + "/" + part_settings.Part->Backup_FileName;
 +				if (part_settings.Part->Backup_Method == BM_DD) {
 +					struct stat st = {};
@@ -760,11 +760,11 @@ index 2766b4c..9fc5855 100755
 +						return false;
 +					}
 +				}
- 
+
  				if (tw_get_default_metadata(Get_Android_Root_Path().c_str()) != 0) {
  					gui_msg(Msg(msg::kWarning, "restore_system_context=Unable to get default context for {1} -- Android may not boot.")(Get_Android_Root_Path()));
  				}
- 
+
 -				if (check_digest > 0 && !twrpDigestDriver::Check_Digest(Full_Filename))
 +				if (part_settings.Part->Backup_Method != BM_DD && check_digest > 0 &&
 +				    !twrpDigestDriver::Check_Digest(Full_Filename))
@@ -774,7 +774,7 @@ index 2766b4c..9fc5855 100755
 @@ -1576,6 +1699,12 @@ int TWPartitionManager::Wipe_By_Path(string Path) {
  	bool found = false;
  	string Local_Path = TWFunc::Get_Root_Path(Path);
- 
+
 +	if (j706f::permanentProtectedBlock(Path) || j706f::permanentProtectedBlock(Local_Path) ||
 +	    j706f::privateBlock(Path) || j706f::privateMount(Local_Path)) {
 +		LOGERR("J706F: wipe path blocked by protection policy\n");
@@ -787,7 +787,7 @@ index 2766b4c..9fc5855 100755
 @@ -1621,6 +1750,12 @@ int TWPartitionManager::Wipe_By_Path(string Path, string New_File_System) {
  	bool found = false;
  	string Local_Path = TWFunc::Get_Root_Path(Path);
- 
+
 +	if (j706f::permanentProtectedBlock(Path) || j706f::permanentProtectedBlock(Local_Path) ||
 +	    j706f::privateBlock(Path) || j706f::privateMount(Local_Path)) {
 +		LOGERR("J706F: wipe path blocked by protection policy\n");
@@ -799,7 +799,7 @@ index 2766b4c..9fc5855 100755
  		if ((*iter)->Mount_Point == Local_Path || (!(*iter)->Symlink_Mount_Point.empty() && (*iter)->Symlink_Mount_Point == Local_Path)) {
 @@ -1641,29 +1776,17 @@ int TWPartitionManager::Wipe_By_Path(string Path, string New_File_System) {
  }
- 
+
  int TWPartitionManager::Factory_Reset(void) {
 -	std::vector<TWPartition*>::iterator iter;
 -	int ret = true;
@@ -835,11 +835,11 @@ index 2766b4c..9fc5855 100755
 +	LOGINFO("J706F: controlled factory reset completed\n");
 +	return true;
  }
- 
+
  int TWPartitionManager::Wipe_Dalvik_Cache(void) {
 @@ -1760,32 +1883,17 @@ int TWPartitionManager::Wipe_Android_Secure(void) {
  }
- 
+
  int TWPartitionManager::Format_Data(void) {
 -	TWPartition* dat = Find_Partition_By_Path("/data");
 -	TWPartition* metadata = Find_Partition_By_Path("/metadata");
@@ -877,7 +877,7 @@ index 2766b4c..9fc5855 100755
 +	LOGINFO("J706F: controlled format data completed\n");
 +	return true;
  }
- 
+
  int TWPartitionManager::Wipe_Media_From_Data(void) {
 @@ -2221,7 +2329,12 @@ int TWPartitionManager::Decrypt_Device(string Password, int user_id) {
  	}
@@ -918,7 +918,7 @@ index 2766b4c..9fc5855 100755
  #endif
 @@ -2996,84 +3125,53 @@ bool TWPartitionManager::Remove_MTP_Storage(unsigned int Storage_ID) {
  }
- 
+
  bool TWPartitionManager::Flash_Image(string& path, string& filename) {
 -	twrpRepacker repacker;
 -	int partition_count = 0;
@@ -1040,7 +1040,7 @@ index 2766b4c..9fc5855 100755
 @@ -3292,37 +3390,42 @@ void TWPartitionManager::Override_Active_Slot(const string& Slot) {
  	PartitionManager.Update_System_Details();
  }
- 
+
 -void TWPartitionManager::Set_Active_Slot(const string& Slot) {
 +bool TWPartitionManager::Set_Active_Slot(const string& Slot) {
  	if (Slot != "A" && Slot != "B") {
@@ -1103,7 +1103,7 @@ index 2766b4c..9fc5855 100755
  }
 @@ -3703,28 +3808,8 @@ bool TWPartitionManager::Recreate_Logs_Dir() {
  }
- 
+
  void TWPartitionManager::Unlock_Block_Partitions() {
 -	int fd, OFF = 0;
 -
@@ -1130,7 +1130,7 @@ index 2766b4c..9fc5855 100755
 +	// Keep the kernel's read-only policy on discovery and after sideload.
 +	LOGINFO("J706F: preserving block read-only flags\n");
  }
- 
+
  bool TWPartitionManager::Unmap_Super_Devices() {
 diff --git a/partitions.hpp b/partitions.hpp
 index 843dfe5..8f19130 100755
@@ -1164,7 +1164,7 @@ index 1a404c6..961fcca 100644
 +	j706f::lockReadOnlyData();
  	DataManager::Flush();
  	Update_Log_File();
- 
+
 diff --git a/twrp.cpp b/twrp.cpp
 index eedc581..2c35c41 100644
 --- a/twrp.cpp
@@ -1172,7 +1172,7 @@ index eedc581..2c35c41 100644
 @@ -16,6 +16,8 @@
  	along with TWRP.  If not, see <http://www.gnu.org/licenses/>.
  */
- 
+
 +#include <errno.h>
 +#include <string.h>
  #include <stdio.h>
@@ -1180,7 +1180,7 @@ index eedc581..2c35c41 100644
  #include <string>
 @@ -49,6 +51,7 @@ extern "C" {
  #include "data.hpp"
- 
+
  #include "partitions.hpp"
 +#include "RecoveryPolicy.h"
  #ifdef __ANDROID_API_N__
@@ -1211,13 +1211,13 @@ index eedc581..2c35c41 100644
 +	    (j706f_prepared && DataManager::GetIntValue(TW_IS_DECRYPTED) == 0)) {
 +		j706f::lockReadOnlyData();
 +	}
- 
+
  	// Check for and load custom theme if present
  	TWFunc::check_selinux_support();
 @@ -378,6 +401,34 @@ int main(int argc, char **argv) {
  	property_set("ro.twrp.target.devices", TARGET_OTA_ASSERT_DEVICE);
  #endif
- 
+
 +	// Qualcomm's RTC may count from a device-specific epoch. Correct only
 +	// the recovery wall clock, before the startup banner and backup names.
 +	timespec now{};
@@ -1248,7 +1248,19 @@ index eedc581..2c35c41 100644
 +	}
  	time_t StartupTime = time(NULL);
  	printf("Starting TWRP %s-%s on %s (pid %d)\n", TW_VERSION_STR, TW_GIT_REVISION, ctime(&StartupTime), getpid());
- 
+
+diff --git a/twrpinstall/Android.bp b/twrpinstall/Android.bp
+index a5ef145..3382bd3 100755
+--- a/twrpinstall/Android.bp
++++ b/twrpinstall/Android.bp
+@@ -65,6 +65,7 @@ cc_library_static {
+         "bootable/recovery",
+         "bootable/recovery/install/include",
+         "bootable/recovery/recovery_utils/include",
++        "device/lenovo/J706F/bootctrl",
+     ],
+
+     srcs: [
 diff --git a/twrpinstall/adb_install.cpp b/twrpinstall/adb_install.cpp
 index 5486b7e..7d115e4 100755
 --- a/twrpinstall/adb_install.cpp
@@ -1259,32 +1271,33 @@ index 5486b7e..7d115e4 100755
      bool rescue_mode __unused, std::string install_file __unused) {
 -  signal(SIGPIPE, SIG_IGN);
 +  auto prev_sigpipe = signal(SIGPIPE, SIG_IGN);
- 
+
    android::base::unique_fd recovery_socket;
    android::base::unique_fd minadbd_socket;
 @@ -332,7 +332,7 @@ static void CreateMinadbdServiceAndExecuteCommands(
      }
    }
- 
+
 -  signal(SIGPIPE, SIG_DFL);
 +  signal(SIGPIPE, prev_sigpipe);
  }
- 
+
    int twrp_sideload(const char* install_file, Device::BuiltinAction* reboot_action) {
 diff --git a/twrpinstall/twinstall.cpp b/twrpinstall/twinstall.cpp
-index 6abccea..b87a0ac 100755
+index 6abccea..086f698 100755
 --- a/twrpinstall/twinstall.cpp
 +++ b/twrpinstall/twinstall.cpp
-@@ -21,10 +21,18 @@
+@@ -21,10 +21,19 @@
  #define _GNU_SOURCE
  #endif
- 
+
 +#include <algorithm>
 +#include <map>
 +#include <sstream>
 +#include <vector>
 +#include <openssl/base64.h>
 +#include <openssl/sha.h>
++#include "OtaPolicy.h"
  #include <ctype.h>
  #include <errno.h>
  #include <fcntl.h>
@@ -1294,19 +1307,21 @@ index 6abccea..b87a0ac 100755
  #include <sys/mman.h>
  #include <sys/stat.h>
  #include <sys/wait.h>
-@@ -153,10 +161,22 @@ static int Prepare_Update_Binary(ZipArchiveHandle Zip) {
+@@ -153,10 +162,30 @@ static int Prepare_Update_Binary(ZipArchiveHandle Zip) {
  }
- 
- 
+
+
+-static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype) {
 +namespace {
 +bool EnforceProtectedPartitionsRo();
 +}
 +
- static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype) {
++static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype,
++                             const std::vector<std::string>& otaPartitions) {
  	int ret_val, pipe_fd[2], status, zip_verify;
  	char buffer[1024];
  	FILE* child_data;
-+	if (ztype != UPDATE_BINARY_ZIP_TYPE) {
++	if (ztype != UPDATE_BINARY_ZIP_TYPE && ztype != AB_OTA_ZIP_TYPE) {
 +		LOGERR("J706F: non-updater ZIP execution denied\n");
 +		return INSTALL_ERROR;
 +	}
@@ -1314,24 +1329,48 @@ index 6abccea..b87a0ac 100755
 +		LOGERR("J706F: partition protection check failed before ZIP install\n");
 +		return INSTALL_ERROR;
 +	}
++	j706f::ScopedOtaSlotUnlock otaGuard;
++	if (ztype == AB_OTA_ZIP_TYPE) {
++		if (otaPartitions.empty() || !otaGuard.unlock(otaPartitions)) {
++			LOGERR("J706F: OTA slot unlock failed\n");
++			return INSTALL_ERROR;
++		}
++	}
  	pipe(pipe_fd);
- 
+
  	std::vector<std::string> args;
-@@ -232,12 +252,182 @@ static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype)
+@@ -171,6 +200,8 @@ static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype)
+     if (ret_val) {
+         close(pipe_fd[0]);
+         close(pipe_fd[1]);
++        if (ztype == AB_OTA_ZIP_TYPE && !otaGuard.relock())
++            LOGERR("J706F: OTA slot relock failed\n");
+         return ret_val;
+     }
+
+@@ -232,12 +263,225 @@ static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype)
  	fclose(child_data);
- 
+
  	int waitrc = TWFunc::Wait_For_Child(pid, &status, "Updater");
++	bool otaRelocked = true;
++	if (ztype == AB_OTA_ZIP_TYPE) {
++		otaRelocked = otaGuard.relock();
++		if (!otaRelocked)
++			LOGERR("J706F: OTA slot relock failed\n");
++	}
 +	const bool relocked = EnforceProtectedPartitionsRo();
 +	if (!relocked) {
 +		LOGERR("J706F: partition protection check failed after ZIP install\n");
 +		return INSTALL_ERROR;
 +	}
++	if (!otaRelocked)
++		return INSTALL_ERROR;
  	if (waitrc != 0)
  		return INSTALL_ERROR;
- 
+
  	return INSTALL_SUCCESS;
  }
- 
+
 +namespace {
 +
 +using Fields = std::map<std::string, std::string>;
@@ -1367,9 +1406,12 @@ index 6abccea..b87a0ac 100755
 +	return length == 44 && expected == std::string(reinterpret_cast<char*>(text), length);
 +}
 +
-+// Inspect the stored CrAU envelope without extracting files or starting
-+// update_engine. Matching checksums do not authenticate an OTA.
-+bool CheckOtaPayload(Package* package, const ZipEntry64& entry, Fields& fields) {
++// Inspect the stored CrAU envelope and strict manifest partition list without
++// extracting files or starting update_engine. Matching checksums do not
++// authenticate an OTA.
++bool CheckOtaPayload(Package* package, const ZipEntry64& entry, Fields& fields,
++                     std::vector<std::string>& partitionsOut) {
++	partitionsOut.clear();
 +	const uint64_t size = entry.uncompressed_length;
 +	uint8_t header[24];
 +	if (entry.method != kCompressStored || entry.offset < 0 || size < sizeof(header) ||
@@ -1380,10 +1422,19 @@ index 6abccea..b87a0ac 100755
 +	    memcmp(header, "CrAU", 4) || ReadBigEndian(header + 4, 8) != 2) return false;
 +	const uint64_t manifest = ReadBigEndian(header + 12, 8);
 +	const uint64_t signature = ReadBigEndian(header + 20, 4);
-+	if (!manifest || manifest > size - sizeof(header)) return false;
++	const uint64_t kMaxManifest = 16ULL * 1024ULL * 1024ULL;
++	if (!manifest || manifest > kMaxManifest || manifest > size - sizeof(header)) return false;
 +	const uint64_t metadata = sizeof(header) + manifest;
 +	if (signature > size - metadata || fields["METADATA_SIZE"] != std::to_string(metadata))
 +		return false;
++	std::vector<uint8_t> manifestBytes(static_cast<size_t>(manifest));
++	if (!package->ReadFullyAtOffset(manifestBytes.data(), manifestBytes.size(),
++	                                entry.offset + static_cast<int64_t>(sizeof(header))) ||
++	    !j706f::parseCrAuManifestPartitions(manifestBytes.data(), manifestBytes.size(),
++	                                        partitionsOut)) {
++		partitionsOut.clear();
++		return false;
++	}
 +
 +	SHA256_CTX full, meta;
 +	SHA256_Init(&full);
@@ -1391,12 +1442,18 @@ index 6abccea..b87a0ac 100755
 +	std::vector<uint8_t> buf(524288);
 +	for (uint64_t pos = 0; pos < size; ) {
 +		const auto count = std::min<uint64_t>(buf.size(), size - pos);
-+		if (!package->ReadFullyAtOffset(buf.data(), count, entry.offset + pos)) return false;
++		if (!package->ReadFullyAtOffset(buf.data(), count, entry.offset + pos)) {
++			partitionsOut.clear();
++			return false;
++		}
 +		SHA256_Update(&full, buf.data(), count);
 +		if (pos < metadata) SHA256_Update(&meta, buf.data(), std::min(count, metadata - pos));
 +		pos += count;
 +	}
-+	return MatchOtaHash(&full, fields["FILE_HASH"]) && MatchOtaHash(&meta, fields["METADATA_HASH"]);
++	const bool ok = MatchOtaHash(&full, fields["FILE_HASH"]) &&
++	                MatchOtaHash(&meta, fields["METADATA_HASH"]);
++	if (!ok) partitionsOut.clear();
++	return ok;
 +}
 +
 +bool EnforceProtectedPartitionsRo() {
@@ -1457,7 +1514,9 @@ index 6abccea..b87a0ac 100755
 +	return ok;
 +}
 +
-+bool AllowControlledUpdater(Package* package, ZipArchiveHandle zip) {
++bool AllowControlledUpdater(Package* package, ZipArchiveHandle zip,
++                            std::vector<std::string>& otaPartitionsOut) {
++	otaPartitionsOut.clear();
 +	ZipEntry64 payload{}, props{}, metadata{}, updater{}, proto{};
 +	const bool has_payload = FindEntry(zip, "payload.bin", &payload) == 0;
 +	const bool has_props = FindEntry(zip, AB_OTA, &props) == 0;
@@ -1466,6 +1525,7 @@ index 6abccea..b87a0ac 100755
 +	const bool has_proto = FindEntry(zip, "META-INF/com/android/metadata.pb", &proto) == 0;
 +	if (has_payload || has_props || has_metadata || has_proto) {
 +		Fields info, properties;
++		std::vector<std::string> partitions;
 +		if (has_binary || !has_payload || !has_props || !has_metadata ||
 +		    !ReadOtaFields(zip, metadata, info) || info["ota-type"] != "AB" ||
 +		    info.count("ota-wipe") || info.count("ota-downgrade") ||
@@ -1477,10 +1537,24 @@ index 6abccea..b87a0ac 100755
 +		           info.count("serialno")) {
 +			LOGERR("J706F: OTA requires installed device state\n");
 +		} else if (!ReadOtaFields(zip, props, properties) ||
-+		           !CheckOtaPayload(package, payload, properties)) {
++		           !CheckOtaPayload(package, payload, properties, partitions)) {
 +			LOGERR("J706F: invalid OTA payload\n");
-+		} else {
++		} else if (j706f::lab()) {
 +			LOGINFO("J706F: OTA envelope verified, installation disabled\n");
++		} else {
++			char device[PROPERTY_VALUE_MAX]{};
++			property_get("ro.product.vendor.device", device, "");
++			if (strcmp(device, "J706F") != 0) {
++				LOGERR("J706F: ZIP installation denied on unexpected device\n");
++			} else {
++				otaPartitionsOut = partitions;
++				if (otaPartitionsOut.empty()) {
++					LOGERR("J706F: invalid OTA payload\n");
++				} else {
++					LOGINFO("J706F: controlled A/B payload.bin OTA allowed\n");
++					return true;
++				}
++			}
 +		}
 +		return false;
 +	}
@@ -1499,12 +1573,13 @@ index 6abccea..b87a0ac 100755
 +
  int TWinstall_zip(const char* path, int* wipe_cache, bool check_for_digest) {
  	int ret_val, zip_verify = 1, unmount_system = 1, reflashtwrp = 0;
- 
-@@ -295,6 +485,11 @@ int TWinstall_zip(const char* path, int* wipe_cache, bool check_for_digest) {
+
+@@ -295,6 +539,12 @@ int TWinstall_zip(const char* path, int* wipe_cache, bool check_for_digest) {
  		return INSTALL_CORRUPT;
  	}
- 
-+	if (!AllowControlledUpdater(package.get(), Zip)) {
+
++	std::vector<std::string> otaPartitions;
++	if (!AllowControlledUpdater(package.get(), Zip, otaPartitions)) {
 +		LOGERR("J706F: ZIP installation blocked by read-only policy\n");
 +		return INSTALL_ERROR;
 +	}
@@ -1512,3 +1587,21 @@ index 6abccea..b87a0ac 100755
  	if (unmount_system) {
  		gui_msg("unmount_system=Unmounting System...");
  		if(!PartitionManager.UnMount_By_Path(PartitionManager.Get_Android_Root_Path(), true)) {
+@@ -319,7 +569,7 @@ int TWinstall_zip(const char* path, int* wipe_cache, bool check_for_digest) {
+ 		} else {
+ 			ret_val = Prepare_Update_Binary(Zip);
+ 			if (ret_val == INSTALL_SUCCESS)
+-				ret_val = Run_Update_Binary(path, wipe_cache, UPDATE_BINARY_ZIP_TYPE);
++				ret_val = Run_Update_Binary(path, wipe_cache, UPDATE_BINARY_ZIP_TYPE, otaPartitions);
+ 		}
+ 	} else {
+ 		std::string ab_binary_name(AB_OTA);
+@@ -334,7 +584,7 @@ int TWinstall_zip(const char* path, int* wipe_cache, bool check_for_digest) {
+ 			PartitionManager.Mount_By_Path("/vendor", false);
+ 			TWFunc::copy_file("/system/bin/sh", "/tmp/sh", 0755);
+ 			mount("/tmp/sh", "/system/bin/sh", "auto", MS_BIND, NULL);
+-			ret_val = Run_Update_Binary(path, wipe_cache, AB_OTA_ZIP_TYPE);
++			ret_val = Run_Update_Binary(path, wipe_cache, AB_OTA_ZIP_TYPE, otaPartitions);
+ 			umount("/system/bin/sh");
+ 			unlink("/tmp/sh");
+ 			if (!vendor_mount_state)
