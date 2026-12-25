@@ -41,6 +41,12 @@ int main() {
     PasswordData pwd;
     assert(parsePasswordData(pwdRaw, pwd));
     assert(pwd.passwordType == 3 && std::string(lockTypeName(pwd.passwordType)) == "pin");
+    assert(std::string(lockTypeName(-1)) == "none");
+    assert(std::string(lockTypeName(0)) == "none");
+    assert(std::string(lockTypeName(1)) == "pattern");
+    assert(std::string(lockTypeName(2)) == "password");
+    assert(std::string(lockTypeName(4)) == "password");
+    assert(std::string(lockTypeName(99)) == "default");
     assert(pwd.salt.size() == 16 && pwd.handle.size() == 8);
     assert(!parsePasswordData(pwdRaw.substr(0, pwdRaw.size() - 1), pwd));
     std::string badN = pwdRaw;

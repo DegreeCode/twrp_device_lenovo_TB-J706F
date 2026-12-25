@@ -139,7 +139,8 @@ ltype=$(printf '%s\n' "$de_out" | sed -n 's/^lock_type=//p' | head -n 1)
 [ -n "$ltype" ] || ltype=none
 
 if [ "$1" = de-init ]; then
-    if [ "$ltype" = none ]; then
+    if [ "$ltype" = none ] ||
+       { [ "$ltype" = default ] && [ -f /data/misc/vold/user_keys/ce/0/current/keymaster_key_blob ]; }; then
         ce_out=$(j706f-decrypt --ce-default)
         printf '%s\n' "$ce_out"
         printf '%s\n' "$ce_out" | sed -n 's/.*ref=\([0-9a-f]*\).*/\1/p' >>"$REFS"

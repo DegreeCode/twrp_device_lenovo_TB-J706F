@@ -88,35 +88,62 @@ int main(int argc, char** argv) {
     assert(isDummyThermalZoneType("pm6150l-tz"));
     assert(!isDummyThermalZoneType("cpu-1-0-usr"));
 
-    // Numeric zone discovery, hottest CPU zone, and pm6150-tz exclusion.
+    // Numeric zone discovery prefers cpuss-*-usr over noisy per-core hotspots
+    // and excludes pm6150-tz and non-CPU zones.
     const std::string root = base + "/thermal";
     assert(mkdir(root.c_str(), 0700) == 0);
     makeZone(root, 0, "pm6150-tz", "37000");
-    makeZone(root, 1, "cpu-0-0-usr", "37400");
-    makeZone(root, 2, "cpuss-0-usr", "37600");
+    makeZone(root, 1, "cpu-0-0-usr", "30000");
+    makeZone(root, 2, "cpuss-0-usr", "30200");
     makeZone(root, 3, "cpu-1-1-step", "90000");
     makeZone(root, 4, "skin", "90000");
-    makeZone(root, 10, "cpu-1-0-usr", "30000");
+    makeZone(root, 5, "cpuss-1-usr", "31400");
+    makeZone(root, 10, "cpu-1-0-usr", "45000");  // noisy big-core spike ignored
     makeZone(root, 20, "bcl0", "90000");
     const auto paths = discoverCpuThermalPaths(root);
-    assert(paths.size() == 3);
-    assert(paths[0] == root + "/thermal_zone1/temp");
-    assert(paths[1] == root + "/thermal_zone2/temp");
-    assert(paths[2] == root + "/thermal_zone10/temp");
+    assert(paths.size() == 2);
+    assert(paths[0] == root + "/thermal_zone2/temp");
+    assert(paths[1] == root + "/thermal_zone5/temp");
 
     CpuThermalMonitor monitor(root);
     assert(monitor.hasSensor());
-    assert(monitor.readTempC(value) && value == 38);
-    writeFile(root + "/thermal_zone2/temp", "37400\n");
-    assert(monitor.readTempC(value, true) && value == 37);
-    writeFile(root + "/thermal_zone1/temp", "-5400\n");
-    writeFile(root + "/thermal_zone2/temp", "0\n");
-    writeFile(root + "/thermal_zone10/temp", "08000\n");
-    assert(monitor.readTempC(value, true) && value == 8);
-    writeFile(root + "/thermal_zone1/temp", "garbage\n");
-    writeFile(root + "/thermal_zone2/temp", "37600x\n");
-    writeFile(root + "/thermal_zone10/temp", "0x9000\n");
+    // Mean of 30200 and 31400 = 30800 mC -> 31 C (45 C big-core spike ignored).
+    assert(monitor.readTempC(value) && value == 31);
+    // Transient 45 C single-sample spike on cpuss is damped by EMA + +-3 C clamp.
+    writeFile(root + "/thermal_zone2/temp", "45000\n");
+    writeFile(root + "/thermal_zone5/temp", "45000\n");
+    assert(monitor.readTempC(value, true) && value >= 33 && value <= 34);
+    // Sustained 45 C converges smoothly upward to 45 C.
+    for (int step = 0; step < 15; ++step) {
+        assert(monitor.readTempC(value, true));
+    }
+    assert(value == 45);
+    // Returning to 30 C cools smoothly without wild jumps.
+    writeFile(root + "/thermal_zone2/temp", "30000\n");
+    writeFile(root + "/thermal_zone5/temp", "30000\n");
+    assert(monitor.readTempC(value, true) && value >= 42 && value < 45);
+    writeFile(root + "/thermal_zone2/temp", "garbage\n");
+    writeFile(root + "/thermal_zone5/temp", "37600x\n");
     assert(!monitor.readTempC(value, true));
+
+    // When no cpuss-*-usr exists, fallback uses median of cpu-*-usr (spike-proof).
+    const std::string coreOnly = base + "/core_only";
+    assert(mkdir(coreOnly.c_str(), 0700) == 0);
+    makeZone(coreOnly, 1, "cpu-0-0-usr", "30000");
+    makeZone(coreOnly, 2, "cpu-0-1-usr", "31000");
+    makeZone(coreOnly, 10, "cpu-1-0-usr", "45000");
+    const auto corePaths = discoverCpuThermalPaths(coreOnly);
+    assert(corePaths.size() == 3);
+    assert(corePaths[0] == coreOnly + "/thermal_zone1/temp");
+    assert(corePaths[1] == coreOnly + "/thermal_zone2/temp");
+    assert(corePaths[2] == coreOnly + "/thermal_zone10/temp");
+    CpuThermalMonitor coreMon(coreOnly);
+    assert(coreMon.readTempC(value) && value == 31);  // median ignores 45 C outlier
+    writeFile(coreOnly + "/thermal_zone1/temp", "-5400\n");
+    writeFile(coreOnly + "/thermal_zone2/temp", "0\n");
+    writeFile(coreOnly + "/thermal_zone10/temp", "08000\n");
+    CpuThermalMonitor negMon(coreOnly);
+    assert(negMon.readTempC(value) && value == 0);
 
     // A pm6150-tz thermal_zone0 fallback must not masquerade as a CPU sensor.
     const std::string dummyRoot = base + "/dummy";
@@ -164,7 +191,8 @@ int main(int argc, char** argv) {
     writeFile(cacheRoot + "/thermal_zone1/temp", "42000\n");
     assert(cacheMon.readTempC(value) && value == 37);
     usleep(1100000);
-    assert(cacheMon.readTempC(value) && value == 42);
+    // After TTL expiry, EMA moves smoothly upward from 37 C (38-39 C).
+    assert(cacheMon.readTempC(value) && value > 37 && value <= 40);
 
     // Rediscover once when every cached CPU zone read fails.
     const std::string rediscover = base + "/rediscover";
@@ -174,7 +202,7 @@ int main(int argc, char** argv) {
     assert(rediscoverMon.readTempC(value, true) && value == 30);
     assert(unlink((rediscover + "/thermal_zone1/temp").c_str()) == 0);
     makeZone(rediscover, 5, "cpuss-0-usr", "41000");
-    assert(rediscoverMon.readTempC(value, true) && value == 41);
+    assert(rediscoverMon.readTempC(value, true) && value >= 33 && value <= 41);
 
     // Concurrent readTempC calls are serialized and remain consistent.
     const std::string threadedRoot = base + "/threaded";
@@ -612,7 +640,7 @@ class ThermalAndHardeningTest(unittest.TestCase):
         self.assertRegex(
             board,
             r"(?m)^TW_CUSTOM_CPU_TEMP_PATH := "
-            r"/sys/class/thermal/thermal_zone26/temp\n",
+            r"/sys/class/thermal/thermal_zone24/temp\n",
         )
         self.assertNotIn('TW_CUSTOM_CPU_TEMP_PATH := "', board)
         patch = (ROOT / "patches/super-size.patch").read_text()

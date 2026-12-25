@@ -15,7 +15,8 @@ PRODUCT_USE_DYNAMIC_PARTITIONS := true
 PRODUCT_BUILD_SUPER_PARTITION := false
 PRODUCT_BUILD_VENDOR_IMAGE := false
 PRODUCT_COPY_FILES += \
-    device/lenovo/J706F/recovery/root/init.recovery.qcom.rc:recovery/root/init.recovery.qcom.rc
+    device/lenovo/J706F/recovery/root/init.recovery.qcom.rc:recovery/root/init.recovery.qcom.rc \
+    device/lenovo/J706F/recovery/root/twres/languages/ko.xml:recovery/root/twres/languages/ko.xml
 
 # Supply the GT7386 configuration for direct kernel and ueventd requests.
 # Do not package the controller firmware updater payload.

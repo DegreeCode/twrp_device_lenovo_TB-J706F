@@ -43,6 +43,10 @@ inline bool endsWith(const std::string& value, const std::string& suffix) {
            value.compare(value.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
+inline int roundMilliCToC(int milliC) {
+    return (milliC >= 0 ? (milliC + 500) : (milliC - 500)) / 1000;
+}
+
 inline bool readSmallFile(const std::string& path, std::string& out,
                           size_t maxBytes = 256) {
     const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
@@ -79,6 +83,17 @@ inline bool isDummyThermalZoneType(const std::string& type) {
     return cleaned == "pm6150-tz" || cleaned == "pm6150l-tz";
 }
 
+inline bool isCpuSubsystemThermalZoneType(const std::string& type) {
+    const std::string cleaned = thermal_detail::trim(type);
+    constexpr char kPrefix[] = "cpuss-";
+    constexpr char kSuffix[] = "-usr";
+    constexpr size_t kPrefixLen = sizeof(kPrefix) - 1;
+    constexpr size_t kSuffixLen = sizeof(kSuffix) - 1;
+    return cleaned.size() > kPrefixLen + kSuffixLen &&
+           cleaned.compare(0, kPrefixLen, kPrefix) == 0 &&
+           cleaned.compare(cleaned.size() - kSuffixLen, kSuffixLen, kSuffix) == 0;
+}
+
 inline bool isCpuThermalZoneType(const std::string& type) {
     const std::string cleaned = thermal_detail::trim(type);
     if (cleaned.empty()) return false;
@@ -92,6 +107,7 @@ inline bool isCpuThermalZoneType(const std::string& type) {
         thermal_detail::endsWith(cleaned, "-lowf")) {
         return false;
     }
+    if (isCpuSubsystemThermalZoneType(cleaned)) return true;
     auto matches = [&](const char* prefix, const char* suffix) {
         const size_t prefixLen = std::strlen(prefix);
         const size_t suffixLen = std::strlen(suffix);
@@ -100,10 +116,10 @@ inline bool isCpuThermalZoneType(const std::string& type) {
                cleaned.compare(cleaned.size() - suffixLen, suffixLen, suffix) == 0;
     };
     return matches("cpu-1-", "-usr") || matches("cpu-0-", "-usr") ||
-           matches("cpuss-", "-usr") || matches("cpu-", "-usr");
+           matches("cpu-", "-usr");
 }
 
-inline bool parseThermalTempC(const std::string& raw, int& tempCOut) {
+inline bool parseThermalMilliC(const std::string& raw, int& milliCOut) {
     const std::string text = thermal_detail::trim(raw);
     if (text.empty()) return false;
     errno = 0;
@@ -117,16 +133,23 @@ inline bool parseThermalTempC(const std::string& raw, int& tempCOut) {
     const unsigned long long magnitude =
         v >= 0 ? static_cast<unsigned long long>(v)
                : static_cast<unsigned long long>(-v);
-    long long celsius = 0;
+    long long milliC = 0;
     if (magnitude >= 1000ULL) {
-        celsius = (v >= 0 ? (v + 500) : (v - 500)) / 1000;
+        milliC = v;
     } else if (magnitude >= 150ULL) {
-        celsius = (v >= 0 ? (v + 5) : (v - 5)) / 10;
+        milliC = v * 100LL;
     } else {
-        celsius = v;
+        milliC = v * 1000LL;
     }
-    if (celsius < -40 || celsius > 150) return false;
-    tempCOut = static_cast<int>(celsius);
+    if (milliC < -40000LL || milliC > 150000LL) return false;
+    milliCOut = static_cast<int>(milliC);
+    return true;
+}
+
+inline bool parseThermalTempC(const std::string& raw, int& tempCOut) {
+    int milliC = 0;
+    if (!parseThermalMilliC(raw, milliC)) return false;
+    tempCOut = thermal_detail::roundMilliCToC(milliC);
     return true;
 }
 
@@ -164,16 +187,22 @@ inline std::vector<std::string> discoverCpuThermalPaths(
               });
     const std::string base =
         thermalRoot.back() == '/' ? thermalRoot : thermalRoot + "/";
-    std::vector<std::string> paths;
+    // Prefer steady CPU subsystem sensors (cpuss-*-usr) over individual core
+    // hotspot sensors (cpu-*-usr) to avoid transient +15C UI redraw spikes.
+    std::vector<std::string> subsystemPaths;
+    std::vector<std::string> corePaths;
     for (const auto& zone : zones) {
         std::string type;
         if (!thermal_detail::readSmallFile(base + zone.second + "/type", type)) {
             continue;
         }
-        if (!isCpuThermalZoneType(type)) continue;
-        paths.push_back(base + zone.second + "/temp");
+        if (isCpuSubsystemThermalZoneType(type)) {
+            subsystemPaths.push_back(base + zone.second + "/temp");
+        } else if (isCpuThermalZoneType(type)) {
+            corePaths.push_back(base + zone.second + "/temp");
+        }
     }
-    return paths;
+    return !subsystemPaths.empty() ? subsystemPaths : corePaths;
 }
 
 class CpuThermalMonitor {
@@ -182,8 +211,10 @@ class CpuThermalMonitor {
     std::string fallbackPath;
     std::vector<std::string> paths_;
     int cachedTempC_ = 0;
+    int smoothedMilliC_ = 0;
     double lastReadMonoSec_ = 0.0;
     bool hasValidReading_ = false;
+    bool hasSmoothed_ = false;
     bool scanned_ = false;
     double ttlSec = 2.0;
 
@@ -196,6 +227,8 @@ class CpuThermalMonitor {
           ttlSec(ttlSec_) {}
     CpuThermalMonitor(const CpuThermalMonitor&) = delete;
     CpuThermalMonitor& operator=(const CpuThermalMonitor&) = delete;
+    CpuThermalMonitor(CpuThermalMonitor&&) = delete;
+    CpuThermalMonitor& operator=(CpuThermalMonitor&&) = delete;
 
     bool hasSensor() {
         std::lock_guard<std::mutex> lock(mu_);
@@ -213,34 +246,37 @@ class CpuThermalMonitor {
             return true;
         }
         ensureScanned();
-        int best = 0;
-        bool found = false;
-        if (readZones(best, found)) {
-            updateCache(best);
-            outC = best;
+        int sampleMilliC = 0;
+        if (readZonesMilliC(sampleMilliC)) {
+            updateCache(sampleMilliC);
+            outC = cachedTempC_;
             return true;
         }
         paths_ = discoverCpuThermalPaths(thermalRoot);
         scanned_ = true;
-        best = 0;
-        found = false;
-        if (readZones(best, found)) {
-            updateCache(best);
-            outC = best;
+        if (readZonesMilliC(sampleMilliC)) {
+            updateCache(sampleMilliC);
+            outC = cachedTempC_;
             return true;
         }
         hasValidReading_ = false;
+        hasSmoothed_ = false;
         if (!paths_.empty()) return false;
-        int fallbackTemp = 0;
-        if (readFallback(fallbackTemp)) {
-            updateCache(fallbackTemp);
-            outC = fallbackTemp;
+        int fallbackMilliC = 0;
+        if (readFallbackMilliC(fallbackMilliC)) {
+            updateCache(fallbackMilliC);
+            outC = cachedTempC_;
             return true;
         }
         return false;
     }
 
   private:
+    static constexpr int kEmaAlphaPct = 35;      // 35% new + 65% previous
+    static constexpr int kMaxStepMilliC = 3000;  // max +-3.0C per refresh
+
+    mutable std::mutex mu_;
+
     static double monotonicSec() {
         struct timespec ts {};
         if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0.0;
@@ -254,27 +290,51 @@ class CpuThermalMonitor {
         scanned_ = true;
     }
 
-    void updateCache(int tempC) {
-        cachedTempC_ = tempC;
+    void updateCache(int sampleMilliC) {
+        if (!hasSmoothed_) {
+            smoothedMilliC_ = sampleMilliC;
+            hasSmoothed_ = true;
+        } else {
+            const long long blended =
+                (static_cast<long long>(kEmaAlphaPct) * sampleMilliC +
+                 static_cast<long long>(100 - kEmaAlphaPct) * smoothedMilliC_);
+            int next = static_cast<int>(
+                (blended >= 0 ? (blended + 50) : (blended - 50)) / 100);
+            const int delta = next - smoothedMilliC_;
+            if (delta > kMaxStepMilliC) {
+                next = smoothedMilliC_ + kMaxStepMilliC;
+            } else if (delta < -kMaxStepMilliC) {
+                next = smoothedMilliC_ - kMaxStepMilliC;
+            }
+            smoothedMilliC_ = next;
+        }
+        cachedTempC_ = thermal_detail::roundMilliCToC(smoothedMilliC_);
         lastReadMonoSec_ = monotonicSec();
         hasValidReading_ = true;
     }
 
-    bool readZones(int& outBest, bool& found) const {
-        found = false;
-        int best = 0;
+    bool readZonesMilliC(int& outMilliC) const {
+        std::vector<int> samples;
+        samples.reserve(paths_.size());
         for (const std::string& path : paths_) {
             std::string raw;
             if (!thermal_detail::readSmallFile(path, raw)) continue;
-            int tempC = 0;
-            if (!parseThermalTempC(raw, tempC)) continue;
-            if (!found || tempC > best) {
-                best = tempC;
-                found = true;
-            }
+            int milliC = 0;
+            if (!parseThermalMilliC(raw, milliC)) continue;
+            samples.push_back(milliC);
         }
-        if (found) outBest = best;
-        return found;
+        if (samples.empty()) return false;
+        std::sort(samples.begin(), samples.end());
+        const size_t n = samples.size();
+        if ((n & 1U) == 1U) {
+            outMilliC = samples[n / 2];
+        } else {
+            const long long sum = static_cast<long long>(samples[n / 2 - 1]) +
+                                  static_cast<long long>(samples[n / 2]);
+            outMilliC = static_cast<int>(
+                (sum >= 0 ? (sum + 1) : (sum - 1)) / 2);
+        }
+        return true;
     }
 
     bool fallbackIsDummy() const {
@@ -298,17 +358,15 @@ class CpuThermalMonitor {
         return !fallbackIsDummy();
     }
 
-    bool readFallback(int& outC) const {
+    bool readFallbackMilliC(int& outMilliC) const {
         if (!fallbackAllowed()) return false;
         std::string raw;
         if (!thermal_detail::readSmallFile(fallbackPath, raw)) return false;
-        int tempC = 0;
-        if (!parseThermalTempC(raw, tempC)) return false;
-        outC = tempC;
+        int milliC = 0;
+        if (!parseThermalMilliC(raw, milliC)) return false;
+        outMilliC = milliC;
         return true;
     }
-
-    mutable std::mutex mu_;
 };
 
 }  // namespace j706f

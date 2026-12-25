@@ -60,6 +60,8 @@ inline uint32_t readBe32(const uint8_t* p) {
 
 inline const char* lockTypeName(int32_t pwdType) {
     switch (pwdType) {
+        case -1: return "none";  // Android LockPatternUtils.CREDENTIAL_TYPE_NONE
+        case 0: return "none";
         case 1: return "pattern";
         case 2: return "password";
         case 3: return "pin";
