@@ -1,22 +1,13 @@
-"""Host tests for v1.1.0 features: OTA policy, Keystore 2.0, ZUI 14 / Keymaster 4.1, removable media and verifier invariants."""
+"""Host tests for OTA policy, Keystore 2.0, ZUI 14 and Keymaster 4.1."""
 
 from pathlib import Path
-import re
-import struct
 import subprocess
-import sys
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-
-import verify_source  # noqa: E402
-
-MACRO_MOCK_PROP = (
-    "#pragma once\n"
-    "#define PROP_VALUE_MAX 92\n"
-    'extern "C" int __system_property_get(const char* name, char* value);\n'
+from test_helpers import (
+    F2FS_INLINE, F2FS_INLINE_METADATA, KEYMINT_AIDL_MANIFEST, ROOT, compile_harnesses,
+    create_rom_vendor, get_cached_profile_tool, standard_binaries,
 )
 
 
@@ -873,82 +864,16 @@ int main(int argc, char** argv) {
 """
 
 
-ZUI_ETC = "etc"
-F2FS_INLINE = (
-    "/dev/block/by-name/userdata /data f2fs "
-    "noatime,nosuid,nodev,discard,inlinecrypt "
-    "latemount,wait,check,formattable,fileencryption=ice,wrappedkey\n"
-)
-F2FS_METADATA = F2FS_INLINE.replace(
-    "fileencryption=ice,wrappedkey",
-    "fileencryption=ice,wrappedkey,metadata_encryption=aes-256-xts",
-)
-
-
-def arm64_elf():
-    header = (
-        b"\x7fELF" + bytes([2, 1, 1, 0]) + b"\x00" * 8 +
-        struct.pack("<HHI", 2, 0xB7, 1)
-    )
-    return header + b"\x00" * (64 - len(header))
-
-
-ELF_OK = arm64_elf()
-
-
-def hidl_manifest(km_version, aidl=False):
+def make_vendor(base, name, props, km_version="4.1", aidl=False, fstab=F2FS_INLINE):
+    binaries = standard_binaries(km_version)
+    manifests = None
     if aidl:
-        return """<manifest version="1.0" type="device">
-  <hal format="aidl">
-    <name>android.hardware.security.keymint</name>
-    <version>1</version>
-    <fqname>IKeyMintDevice/default</fqname>
-  </hal>
-  <hal format="hidl">
-    <name>android.hardware.gatekeeper</name>
-    <version>1.0</version>
-  </hal>
-</manifest>
-"""
-    return f"""<manifest version="1.0" type="device">
-  <hal format="hidl">
-    <name>android.hardware.keymaster</name>
-    <transport>hwbinder</transport>
-    <version>{km_version}</version>
-    <interface><name>IKeymasterDevice</name><instance>default</instance></interface>
-  </hal>
-  <hal format="hidl">
-    <name>android.hardware.gatekeeper</name>
-    <transport>hwbinder</transport>
-    <version>1.0</version>
-    <interface><name>IGatekeeper</name><instance>default</instance></interface>
-  </hal>
-</manifest>
-"""
-
-
-def make_vendor(base, name, props, km_version="4.1", aidl=False,
-                fstab=F2FS_INLINE):
-    root = base / name
-    (root / "etc" / "vintf").mkdir(parents=True, exist_ok=True)
-    (root / "build.prop").write_text(
-        "".join(f"{k}={v}\n" for k, v in props.items()))
-    (root / "etc" / "fstab.default").write_text(fstab)
-    (root / "etc" / "vintf" / "manifest.xml").write_text(
-        hidl_manifest(km_version, aidl))
-    binaries = [
-        "bin/qseecomd",
-        "bin/hw/vendor.qti.hardware.qseecom@1.0-service",
-        "bin/hw/android.hardware.gatekeeper@1.0-service-qti",
-    ]
-    if not aidl:
-        binaries.append(
-            f"bin/hw/android.hardware.keymaster@{km_version}-service-qti")
-    for rel in binaries:
-        target = root / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(ELF_OK)
-    return root
+        del binaries[f"bin/hw/android.hardware.keymaster@{km_version}-service-qti"]
+        manifests = {"manifest.xml": KEYMINT_AIDL_MANIFEST}
+    return create_rom_vendor(
+        base, name, props=props, km_version=km_version,
+        fstabs={"fstab.default": fstab}, binaries=binaries, manifests=manifests,
+    )
 
 
 def make_props(**overrides):
@@ -1062,30 +987,21 @@ int main(int argc, char** argv) {
 
 
 class V11FeaturesTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.binaries = compile_harnesses(
+            cls,
+            ota=(OTA_HARNESS, ("-lcrypto",)),
+            keystore2=(KEYSTORE2_HARNESS, ("-lsqlite3",)),
+            zui14=(ZUI14_HARNESS, ()),
+        )
+
     def test_ota_policy_host_harness(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            inc = Path(tmp) / "sys"
-            inc.mkdir()
-            (inc / "system_properties.h").write_text(MACRO_MOCK_PROP)
-            binary = Path(tmp) / "ota_policy_test"
-            subprocess.run(
-                ["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                 "-I", str(ROOT / "bootctrl"), "-I", tmp,
-                 "-x", "c++", "-", "-lcrypto", "-o", str(binary)],
-                input=OTA_HARNESS, text=True, check=True,
-            )
-            subprocess.run([str(binary)], check=True)
+        subprocess.run([self.binaries / "ota"], check=True)
 
     def test_keystore2_host_harness(self):
         with tempfile.TemporaryDirectory() as tmp:
-            binary = Path(tmp) / "keystore2_test"
-            subprocess.run(
-                ["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                 "-I", str(ROOT / "bootctrl"),
-                 "-x", "c++", "-", "-lsqlite3", "-o", str(binary)],
-                input=KEYSTORE2_HARNESS, text=True, check=True,
-            )
-            subprocess.run([str(binary), tmp], check=True)
+            subprocess.run([self.binaries / "keystore2", tmp], check=True)
 
     def test_zui14_real_profile_and_keymaster41(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1110,24 +1026,11 @@ class V11FeaturesTest(unittest.TestCase):
                 }),
                 "4.1",
             )
-            make_vendor(base, "zui14_meta", make_props(), "4.1", fstab=F2FS_METADATA)
+            make_vendor(base, "zui14_meta", make_props(), "4.1", fstab=F2FS_INLINE_METADATA)
             make_vendor(base, "zui14_aidl", make_props(), aidl=True)
-            binary = base / "zui14_profile_test"
-            subprocess.run(
-                ["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                 "-I", str(ROOT / "bootctrl"), "-x", "c++", "-",
-                 "-o", str(binary)],
-                input=ZUI14_HARNESS, text=True, check=True,
-            )
-            subprocess.run([str(binary), tmp], check=True)
+            subprocess.run([self.binaries / "zui14", tmp], check=True)
 
-            tool = base / "j706f-profile"
-            subprocess.run(
-                ["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                 "-I", str(ROOT / "bootctrl"),
-                 str(ROOT / "bootctrl/ProfileTool.cpp"), "-o", str(tool)],
-                check=True,
-            )
+            tool = get_cached_profile_tool()
             env = subprocess.run(
                 [str(tool), "--env", str(base / "zui14_real")],
                 capture_output=True, text=True, check=True,
@@ -1139,141 +1042,6 @@ class V11FeaturesTest(unittest.TestCase):
                 "DATA_FS=f2fs",
             ):
                 self.assertIn(line, env.stdout)
-
-    def test_writable_removable_storage_and_verifier(self):
-        fstab = (ROOT / "recovery/recovery.fstab").read_text()
-        lines = [line.split() for line in fstab.splitlines()
-                 if line.strip() and not line.lstrip().startswith("#")]
-        removable = {}
-        logical = {}
-        for fields in lines:
-            if fields[0].startswith("/devices/"):
-                self.assertEqual(fields[2], "vfat")
-                self.assertEqual(fields[3], "rw,nosuid,nodev")
-                self.assertEqual(
-                    fields[4],
-                    "wait,removable,storage,backup=0,wipeingui=0,canbewiped=0")
-                removable[fields[1]] = fields[0]
-            elif fields[0] in ("system", "system_ext", "product", "vendor"):
-                self.assertEqual(fields[2], "ext4")
-                self.assertEqual(fields[3], "ro,noload")
-                self.assertNotIn("/data", fields)
-                self.assertNotIn("/metadata", fields)
-                logical[fields[0]] = fields[3]
-            else:
-                self.assertNotIn(fields[1], ("/data", "/metadata"))
-        self.assertEqual(set(removable), {"/external_sd", "/usb-otg"})
-        self.assertEqual(set(logical), {"system", "system_ext", "product", "vendor"})
-        self.assertNotIn("/data", fstab)
-        self.assertNotIn("/metadata", fstab)
-
-        # Partition map accepts writable removable media only for v1.1.0.
-        verify_source.check_partition_map(
-            fstab, usb_otg=True, media=True, backups=True, flash_os=True,
-            writable_media=True)
-        with self.assertRaises(ValueError):
-            verify_source.check_partition_map(
-                fstab, usb_otg=True, media=True, backups=True, flash_os=True,
-                writable_media=False)
-        old_ro = fstab.replace("rw,nosuid,nodev", "ro,nosuid,nodev")
-        verify_source.check_partition_map(
-            old_ro, usb_otg=True, media=True, backups=True, flash_os=True,
-            writable_media=False)
-        with self.assertRaises(ValueError):
-            verify_source.check_partition_map(
-                old_ro, usb_otg=True, media=True, backups=True, flash_os=True,
-                writable_media=True)
-
-        pins = (ROOT / "recovery/root/j706f-zui14.sha256").read_text()
-        pin_lines = pins.splitlines()
-        self.assertEqual(len(pin_lines), 30)
-        seen = set()
-        for line in pin_lines:
-            match = re.fullmatch(r"([0-9a-f]{64})  (/vendor/\S+)", line)
-            self.assertIsNotNone(match, line)
-            self.assertTrue(match.group(2).startswith("/vendor/"))
-            self.assertNotIn(match.group(2), seen)
-            seen.add(match.group(2))
-
-    def test_v1_1_version_wiring_and_sources(self):
-        board = (ROOT / "BoardConfig.mk").read_text()
-        self.assertIn("TW_DEVICE_VERSION := J706F-v1.1.0\n", board)
-
-        product = (ROOT / "twrp_J706F.mk").read_text()
-        self.assertIn(
-            "device/lenovo/J706F/recovery/root/j706f-zui14.sha256:"
-            "recovery/root/system/etc/j706f-zui14.sha256", product)
-        self.assertRegex(product, r"PRODUCT_PACKAGES\s*\+?=.*\bupdate_engine_sideload\b")
-
-        rc = (ROOT / "recovery/root/init.recovery.qcom.rc").read_text()
-        service = re.search(
-            r"^service j706f-keymaster-41 /vendor/bin/hw/"
-            r"android\.hardware\.keymaster@4\.1-service-qti\n"
-            r"    disabled\n    oneshot\n    user system\n"
-            r"    group system drmrpc\n"
-            r"    setenv LD_LIBRARY_PATH /system/lib64:/vendor/lib64:/vendor/lib64/hw\n"
-            r"    seclabel u:r:recovery:s0",
-            rc, re.M)
-        self.assertIsNotNone(service)
-
-        security = (ROOT / "recovery/root/j706f-security.sh").read_text()
-        self.assertIn("j706f-keymaster-41", security)
-        self.assertIn('km_svc=j706f-keymaster-41', security)
-        self.assertIn(
-            "hidl android.hardware.keymaster@4.1::IKeymasterDevice/default registered",
-            security)
-        self.assertIn("${HAL_KEYMASTER:-hidl_4_0}", security)
-        subprocess.run(["sh", "-n", str(ROOT / "recovery/root/j706f-security.sh")],
-                       check=True)
-        subprocess.run(["sh", "-n", str(ROOT / "recovery/root/j706f-data.sh")],
-                       check=True)
-
-        profiles = (ROOT / "recovery/root/j706f-profiles.conf").read_text()
-        self.assertIn("strict_sha256", profiles)
-        self.assertIn("j706f-zui14.sha256", profiles)
-        self.assertIn("4.1", profiles)
-        self.assertIn("fail-closed", profiles.lower())
-
-        decrypt = (ROOT / "bootctrl/DecryptData.cpp").read_text()
-        self.assertIn('#include "Keystore2.h"', decrypt)
-        self.assertIn('"init.svc.j706f-keymaster-41"', decrypt)
-        self.assertIn("file:/data/system/locksettings.db?immutable=1", decrypt)
-        self.assertIn("SQLITE_OPEN_URI", decrypt)
-        self.assertIn("loadKeystore2SyntheticBlob", decrypt)
-        self.assertIn('"/data/misc/keystore/persistent.sqlite"', decrypt)
-
-        profile_tool = (ROOT / "bootctrl/ProfileTool.cpp").read_text()
-        self.assertIn("HAL_KEYMASTER=%s", profile_tool)
-        rom = (ROOT / "bootctrl/RomProfile.h").read_text()
-        self.assertIn('ro.vendor.config.zui.devicetype', rom)
-        self.assertIn('"J706F_PRC"', rom)
-        self.assertIn('":12/"', rom)
-        self.assertIn("startsWith(result.vendor_incremental, \"14.\")", rom)
-        self.assertNotIn("keymaster_4_1_not_yet_supported", rom)
-        self.assertIn('result.hal_keymaster == "hidl_4_1"', rom)
-
-        verifier = (ROOT / "verify_source.py").read_text()
-        choice_line = next(
-            line for line in verifier.splitlines()
-            if "parser.add_argument('--version'" in line)
-        for version in ("'v1.0'", "'v1.0.1'", "'v1.0.2'", "'v1.1.0'"):
-            self.assertIn(version, choice_line)
-        self.assertIn("default='v1.1.0'", choice_line)
-        for marker in (
-            "writable_media=v1_1",
-            "update_engine_sideload",
-            "j706f-zui14.sha256",
-            "j706f-keymaster-41",
-            "J706F: controlled A/B payload.bin OTA allowed",
-        ):
-            self.assertIn(marker, verifier)
-
-        readme = (ROOT / "README.md").read_text()
-        self.assertIn("J706F-v1.1.0", readme)
-        self.assertIn("verify_source.py --version v1.1.0", readme)
-        todo = (ROOT / "TODO.md").read_text()
-        self.assertIn("[x]", todo)
-        self.assertIn("v1.1.0", todo)
 
 
 if __name__ == "__main__":

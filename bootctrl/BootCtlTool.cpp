@@ -1,13 +1,10 @@
 // Controlled Qualcomm SM7150 UFS A/B slot status and switch CLI for TB-J706F.
+#include "SlotProbe.h"
 #include "UfsSlotControl.h"
 
 #include <android-base/unique_fd.h>
 #include <android/hardware/boot/1.2/IBootControl.h>
 #include <fcntl.h>
-#include <liblp/liblp.h>
-#include <linux/fs.h>
-#include <sys/ioctl.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cstdio>
@@ -20,86 +17,6 @@ using android::base::unique_fd;
 using android::hardware::boot::V1_0::BoolResult;
 using android::hardware::boot::V1_0::CommandResult;
 using android::hardware::boot::V1_2::IBootControl;
-
-bool validPartitionHeaders(uint32_t target) {
-    const std::string suffix = j706f::kSuffix[target];
-    for (const auto* part : {"boot", "recovery"}) {
-        const std::string path = std::string("/dev/block/by-name/") + part + suffix;
-        unique_fd fd(open(path.c_str(), O_RDONLY | O_CLOEXEC));
-        uint8_t header[48];
-        uint64_t capacity = 0;
-        if (!fd.ok() ||
-            TEMP_FAILURE_RETRY(read(fd, header, sizeof(header))) !=
-                ssize_t(sizeof(header)) ||
-            std::memcmp(header, "ANDROID!", 8) != 0 ||
-            ioctl(fd, BLKGETSIZE64, &capacity) != 0 ||
-            j706f::load<uint32_t>(header + 36) != 4096 ||
-            j706f::load<uint32_t>(header + 40) != 2)
-            return false;
-        const uint64_t kernel = j706f::load<uint32_t>(header + 8);
-        const uint64_t ramdisk = j706f::load<uint32_t>(header + 16);
-        if (!kernel || !ramdisk ||
-            4096 + ((kernel + 4095) & ~4095ULL) + ramdisk > capacity)
-            return false;
-    }
-    return true;
-}
-
-bool superPopulated(uint32_t target) {
-    auto metadata = android::fs_mgr::ReadMetadata("/dev/block/by-name/super", target);
-    if (!metadata) return false;
-    const std::string suffix = j706f::kSuffix[target];
-    for (const auto* name : {"system", "system_ext", "product", "vendor"}) {
-        bool found = false;
-        for (const auto& part : metadata->partitions) {
-            if (android::fs_mgr::GetPartitionName(part) != name + suffix) continue;
-            if (found || !part.num_extents ||
-                part.first_extent_index >= metadata->extents.size() ||
-                part.num_extents >
-                    metadata->extents.size() - part.first_extent_index)
-                return false;
-            for (uint32_t i = 0; i < part.num_extents; ++i) {
-                const auto& extent =
-                    metadata->extents[part.first_extent_index + i];
-                if (extent.target_type != LP_TARGET_TYPE_LINEAR ||
-                    !extent.num_sectors)
-                    return false;
-            }
-            found = true;
-        }
-        if (!found) return false;
-    }
-    return true;
-}
-
-bool xblPopulated(uint32_t target) {
-    if (target >= 2) return false;
-    const std::string suffix = j706f::kSuffix[target];
-    for (const auto* part : {"xbl", "xbl_config"}) {
-        const std::string path = std::string("/dev/block/by-name/") + part + suffix;
-        unique_fd fd(open(path.c_str(), O_RDONLY | O_CLOEXEC));
-        uint64_t capacity = 0;
-        uint8_t data[4096];
-        if (!fd.ok() || ioctl(fd, BLKGETSIZE64, &capacity) != 0 ||
-            capacity < sizeof(data) ||
-            TEMP_FAILURE_RETRY(read(fd, data, sizeof(data))) != ssize_t(sizeof(data)))
-            return false;
-        bool nonzero = false;
-        for (uint8_t byte : data) {
-            if (byte != 0) {
-                nonzero = true;
-                break;
-            }
-        }
-        if (!nonzero) return false;
-    }
-    return true;
-}
-
-bool populated(uint32_t target) {
-    return target < 2 && validPartitionHeaders(target) && superPopulated(target) &&
-           xblPopulated(target);
-}
 
 bool gptValid(const char* path) {
     unique_fd fd(open(path, O_RDONLY | O_CLOEXEC));
@@ -177,8 +94,8 @@ int status() {
     } else {
         printf("bBootLunEn=unknown\n");
     }
-    printf("populated_a=%d\n", populated(0) ? 1 : 0);
-    printf("populated_b=%d\n", populated(1) ? 1 : 0);
+    printf("populated_a=%d\n", j706f::slotPopulated(0) ? 1 : 0);
+    printf("populated_b=%d\n", j706f::slotPopulated(1) ? 1 : 0);
     return 0;
 }
 

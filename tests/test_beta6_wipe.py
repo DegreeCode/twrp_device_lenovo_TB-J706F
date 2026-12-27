@@ -1,35 +1,11 @@
 """Host tests for the Beta 6-3 wipe/format policy, tool and recovery guards."""
 
-import os
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-PATCH = (ROOT / "patches/super-size.patch").read_text()
-
-PERMANENT = (
-    "persist", "ssd", "keystore", "frp", "fpinfo", "lenovocust", "lenovoraw",
-    "cdt", "ddr", "devinfo", "dip", "spunvm", "limits", "uefivarstore",
-    "secdata", "modemst1", "modemst2", "fsg", "fsc",
-)
-OS_PARTITIONS = (
-    "boot_a", "boot_b", "recovery_a", "recovery_b", "dtbo_a", "dtbo_b",
-    "vbmeta_a", "vbmeta_b", "vbmeta_system_a", "vbmeta_system_b", "super",
-)
-ALL_33 = OS_PARTITIONS + ("metadata", "userdata", "misc") + PERMANENT
-
-
-def write_fake_properties(directory):
-    sys_dir = directory / "sys"
-    sys_dir.mkdir(exist_ok=True)
-    (sys_dir / "system_properties.h").write_text(
-        "#pragma once\n"
-        "#define PROP_VALUE_MAX 92\n"
-        'extern "C" int __system_property_get(const char* name, char* value);\n'
-    )
+from test_helpers import compile_harnesses, patch_live_text
 
 
 WIPE_HARNESS = r"""
@@ -46,6 +22,8 @@ WIPE_HARNESS = r"""
 #include <set>
 #include <string>
 #include <sys/ioctl.h>
+#include <sys/mount.h>
+#include <sys/wait.h>
 #include <sys/stat.h>
 #include <sys/system_properties.h>
 #include <unistd.h>
@@ -86,6 +64,9 @@ static int lastFd = -1;
 static int openCalls = 0;
 static int getCalls = 0;
 static int nextFd = 100;
+static std::string userdataEvents;
+static int formatterCalls = 0;
+static size_t opensAtFormatterExit = 0;
 static bool failGet = false;
 static bool forceUnlockedReadback = false;
 
@@ -101,6 +82,9 @@ extern "C" int __system_property_get(const char* name, char* value) {
 }
 
 static int fake_open(const char* path, int flags, ...) {
+    // Only the temporary fixture directory and session marker use real fds.
+    if (!strcmp(path, "/data")) return open("data", flags);
+    if (!strcmp(path, "/tmp/j706f-lock-type")) return open("lock-type", flags);
     assert(flags == (O_RDONLY | O_CLOEXEC));
     ++openCalls;
     lastOpenPath = path;
@@ -131,6 +115,10 @@ static int fake_fstat(int fd, struct stat* st) {
 static int fake_stat(const char* path, struct stat* st) {
     std::memset(st, 0, sizeof(*st));
     const std::string p(path);
+    if (p == "/data") {
+        st->st_dev = statDev.at(canonical("userdata"));
+        return 0;
+    }
     const auto dev = statDev.find(p);
     if (dev == statDev.end()) return -1;
     const auto mode = statMode.find(p);
@@ -143,6 +131,9 @@ static int fake_ioctl(int fd, unsigned long request, int* arg) {
     const auto it = fdPath.find(fd);
     assert(it != fdPath.end());
     if (request == BLKROSET) {
+        if (it->second == canonical("userdata")) {
+            userdataEvents += *arg ? "relock " : "unlock ";
+        }
         setValues.push_back(*arg);
         roState[fd] = *arg;
         return 0;
@@ -158,9 +149,27 @@ static int fake_ioctl(int fd, unsigned long request, int* arg) {
 }
 
 static int fake_close(int fd) {
+    if (!fdPath.count(fd)) return close(fd);
     closedFds.push_back(fd);
     fdPath.erase(fd);
     return 0;
+}
+
+static int fake_lstat(const char* path, struct stat* st) {
+    assert(!strcmp(path, "/data") || !strcmp(path, "/data/unencrypted"));
+    return lstat(path + 1, st);
+}
+
+static bool fake_lock_session() {
+    userdataEvents += "lock ";
+    return true;
+}
+
+static pid_t fake_waitpid(pid_t pid, int* status, int) {
+    ++formatterCalls;
+    opensAtFormatterExit = openedPaths.size();
+    *status = 1 << 8;  // Formatter exited with status 1.
+    return pid;
 }
 
 #define open fake_open
@@ -169,9 +178,25 @@ static int fake_close(int fd) {
 #define ioctl fake_ioctl
 #define close fake_close
 
+#include "RecoveryPolicy.h"
+
+// Stub the session boundary and OS operations, leaving the guards, directory
+// traversal, formatter status handling and all protection checks intact.
+#define lockReadOnlyDataStrict fake_lock_session
+#define isPathMounted(path) (std::string(path) == "/data")
+#define lstat(...) fake_lstat(__VA_ARGS__)
+#define mount(...) 0
+#define umount(...) 0
+#define sync() ((void)0)
+#define access(...) 0
+#define fork() 123
+#define waitpid fake_waitpid
 #include "WipePolicy.h"
 
 static void resetIo() {
+    userdataEvents.clear();
+    formatterCalls = 0;
+    opensAtFormatterExit = 0;
     fdPath.clear();
     roState.clear();
     setValues.clear();
@@ -394,6 +419,30 @@ int main() {
         assert(getCalls == 33);
         assert(closedFds.size() == 33);
     }
+    std::string err;
+    baseSetup();
+    assert(!controlledFactoryReset(&err));
+    assert(err == kFbeWipeError);
+    assert(std::find(setValues.begin(), setValues.end(), 0) == setValues.end());
+    assert(userdataEvents.empty());
+
+    assert(rmdir("data/unencrypted") == 0);
+    baseSetup();
+    assert(controlledFactoryReset(&err));
+    // Ignore subsequent read-only verification, but never allow it to
+    // substitute for relocking the guard before j706f-data.sh lock.
+    assert(userdataEvents.find("unlock relock lock ") == 0);
+
+    baseSetup();
+    assert(!controlledFormatData(&err));
+    assert(err.find("formatter failed") != std::string::npos);
+    assert(formatterCalls == 1);
+    // Count only the verification pass after the failed formatter.
+    assert(openedPaths.size() == opensAtFormatterExit + 33);
+    assert(std::set<std::string>(openedPaths.begin() + opensAtFormatterExit,
+                                 openedPaths.end()) == expected);
+    assert(getValues.size() >= 33);
+    assert(std::all_of(getValues.end() - 33, getValues.end(), [](int v) { return v == 1; }));
     return 0;
 }
 """
@@ -406,7 +455,7 @@ WIPE_FS_HARNESS = r"""
 #include <string>
 
 int main(int argc, char** argv) {
-    assert(argc == 3);
+    assert(argc == 6);
     const std::string root = argv[1];
     const std::string nonDir = argv[2];
     std::string err = "stale";
@@ -419,6 +468,12 @@ int main(int argc, char** argv) {
     assert(!j706f::wipeDirectoryPreservingMedia(nonDir, &err));
     assert(!err.empty());
     err.clear();
+    assert(!j706f::wipeDirectoryPreservingMedia(argv[3], &err));
+    assert(err.find("depth limit") != std::string::npos);
+    assert(!j706f::wipeDirectoryPreservingMedia(argv[4], &err));
+    assert(err == j706f::kFbeWipeError);
+    assert(!j706f::wipeDirectoryPreservingMedia(argv[5], &err));
+    assert(err == j706f::kFbeWipeError);
     assert(j706f::wipeDirectoryPreservingMedia(root, &err));
     assert(err.empty());
     return 0;
@@ -427,30 +482,22 @@ int main(int argc, char** argv) {
 
 
 class Beta6WipePolicyTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.binaries = compile_harnesses(
+            cls, policy=(WIPE_HARNESS, ("-lcrypto",)), filesystem=(WIPE_FS_HARNESS, ()),
+        )
+
     def test_mocked_wipe_policy(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            write_fake_properties(base)
-            binary = base / "wipe_policy_test"
-            subprocess.run(
-                ["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                 "-I", str(ROOT / "bootctrl"), "-I", tmp,
-                 "-x", "c++", "-", "-lcrypto", "-o", str(binary)],
-                input=WIPE_HARNESS, text=True, check=True,
-            )
-            subprocess.run([str(binary)], check=True)
+            (base / "lock-type").write_text("unlocked\n")
+            (base / "data/unencrypted").mkdir(parents=True)
+            subprocess.run([self.binaries / "policy"], check=True, cwd=base)
 
     def test_real_filesystem_wipe(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            write_fake_properties(base)
-            binary = base / "wipe_fs_test"
-            subprocess.run(
-                ["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                 "-I", str(ROOT / "bootctrl"), "-I", tmp,
-                 "-x", "c++", "-", "-o", str(binary)],
-                input=WIPE_FS_HARNESS, text=True, check=True,
-            )
             root = base / "root"
             (root / "media" / "0" / "DCIM").mkdir(parents=True)
             for directory in ("app", "system", "dalvik-cache"):
@@ -470,41 +517,58 @@ class Beta6WipePolicyTest(unittest.TestCase):
             non_dir = base / "not-a-directory"
             non_dir.write_bytes(b"file")
 
-            subprocess.run([str(binary), str(root), str(non_dir)],
-                           check=True)
+            outside = base / "outside"
+            outside.mkdir()
+            (outside / "sentinel").write_bytes(sentinel_data)
+            (root / "app/escape").symlink_to(outside)
+
+            deep = base / "deep"
+            leaf = deep.joinpath(*(["d"] * 140), "leaf")
+            leaf.parent.mkdir(parents=True)
+            leaf.write_bytes(sentinel_data)
+
+            fbe = base / "fbe"
+            (fbe / "unencrypted").mkdir(parents=True)
+            (fbe / "unencrypted/key").write_bytes(sentinel_data)
+            (fbe / "app").write_bytes(sentinel_data)
+
+            unreadable = base / "unreadable"
+            unreadable.mkdir()
+            (unreadable / "app").write_bytes(sentinel_data)
+            unreadable.chmod(0)
+            try:
+                subprocess.run(
+                    [self.binaries / "filesystem", root, non_dir, deep, fbe, unreadable],
+                    check=True,
+                )
+            finally:
+                unreadable.chmod(0o700)
+            for path in (outside / "sentinel", leaf, fbe / "unencrypted/key", fbe / "app",
+                         unreadable / "app"):
+                self.assertEqual(path.read_bytes(), sentinel_data, path)
             self.assertEqual(
                 (root / "media" / "0" / "DCIM" / "keep.txt").read_bytes(),
                 media_data)
             self.assertEqual((root / "media" / "0" / "other.bin").read_bytes(),
                              b"other")
-            for name in ("app", "system", "dalvik-cache", "top.txt",
-                         "link_outside", "link_media"):
-                self.assertFalse(os.path.lexists(root / name), name)
             self.assertEqual(sorted(p.name for p in root.iterdir()), ["media"])
-            self.assertTrue(sentinel.exists())
             self.assertEqual(sentinel.read_bytes(), sentinel_data)
             self.assertTrue(non_dir.exists())
 
 
 class Beta6WipeSourceTest(unittest.TestCase):
-    @staticmethod
-    def between(start, end):
-        first = PATCH.index(start)
-        last = PATCH.index(end, first)
-        return PATCH[first:last]
-
     def test_partition_guardrails(self):
-        discard = self.between(
+        discard = patch_live_text(
             "bool TWPartition::BlkDiscard() {",
             "bool TWPartition::Wipe(string New_File_System) {")
         for token in (
-            "+	if (j706f::permanentProtectedBlock(Actual_Block_Device) || j706f::privateBlock(Actual_Block_Device)) {",
-            '+		LOGERR("J706F: discard blocked on protected partition\\n");',
-            "+		return false;",
+            "if (j706f::permanentProtectedBlock(Actual_Block_Device) || j706f::privateBlock(Actual_Block_Device)) {",
+            'LOGERR("J706F: discard blocked on protected partition\\n");',
+            "return false;",
         ):
             self.assertIn(token, discard)
 
-        wipe = self.between(
+        wipe = patch_live_text(
             "bool TWPartition::Wipe(string New_File_System) {",
             "bool TWPartition::Restore(PartitionSettings")
         for token in (
@@ -514,11 +578,11 @@ class Beta6WipeSourceTest(unittest.TestCase):
             "j706f::privateBlock(Primary_Block_Device)",
             "j706f::privateBlock(Actual_Block_Device)",
             "j706f::privateMount(Mount_Point)",
-            '+		LOGERR("J706F: wipe blocked on protected partition\\n");',
+            'LOGERR("J706F: wipe blocked on protected partition\\n");',
         ):
             self.assertIn(token, wipe)
 
-        encryption = self.between(
+        encryption = patch_live_text(
             "bool TWPartition::Wipe_Encryption() {",
             "bool TWPartition::Raw_Read_Write(PartitionSettings")
         for token in (
@@ -528,16 +592,17 @@ class Beta6WipeSourceTest(unittest.TestCase):
             "j706f::privateBlock(Primary_Block_Device)",
             "j706f::privateMount(Mount_Point)",
             "j706f::privateMount(Primary_Block_Device)",
-            '+		LOGERR("J706F: format encryption blocked on protected partition\\n");',
+            'LOGERR("J706F: format encryption blocked on protected partition\\n");',
         ):
             self.assertIn(token, encryption)
 
     def test_partitionmanager_wipe_and_delegation(self):
-        self.assertIn('#include "WipePolicy.h"', PATCH)
-        first = self.between(
+        manager = patch_live_text("diff --git a/partitionmanager.cpp", "diff --git a/partitions.hpp")
+        self.assertIn('#include "WipePolicy.h"', manager)
+        first = patch_live_text(
             "int TWPartitionManager::Wipe_By_Path(string Path) {",
             "int TWPartitionManager::Wipe_By_Path(string Path, string New_File_System) {")
-        second = self.between(
+        second = patch_live_text(
             "int TWPartitionManager::Wipe_By_Path(string Path, string New_File_System) {",
             "int TWPartitionManager::Factory_Reset(void) {")
         for region in (first, second):
@@ -546,12 +611,12 @@ class Beta6WipeSourceTest(unittest.TestCase):
                 "j706f::permanentProtectedBlock(Local_Path)",
                 "j706f::privateBlock(Path)",
                 "j706f::privateMount(Local_Path)",
-                '+		LOGERR("J706F: wipe path blocked by protection policy\\n");',
-                "+		return false;",
+                'LOGERR("J706F: wipe path blocked by protection policy\\n");',
+                "return false;",
             ):
                 self.assertIn(token, region)
 
-        reset = self.between(
+        reset = patch_live_text(
             "int TWPartitionManager::Factory_Reset(void) {",
             "int TWPartitionManager::Wipe_Dalvik_Cache(void) {")
         for token in (
@@ -562,7 +627,7 @@ class Beta6WipeSourceTest(unittest.TestCase):
         ):
             self.assertIn(token, reset)
 
-        format_data = self.between(
+        format_data = patch_live_text(
             "int TWPartitionManager::Format_Data(void) {",
             "int TWPartitionManager::Wipe_Media_From_Data(void) {")
         for token in (
@@ -572,50 +637,6 @@ class Beta6WipeSourceTest(unittest.TestCase):
             'LOGERR("J706F: controlled format data failed: %s\\n", err.c_str());',
         ):
             self.assertIn(token, format_data)
-
-    def test_version_tool_and_verifier_wiring(self):
-        board = (ROOT / "BoardConfig.mk").read_text()
-        self.assertRegex(board, r"TW_DEVICE_VERSION := J706F-(?:beta6-[3-9][0-9]*|v[0-9]+\.[0-9]+(?:\.[0-9]+)?)\n")
-
-        verifier = (ROOT / "verify_source.py").read_text()
-        choice_line = next(
-            line for line in verifier.splitlines()
-            if "parser.add_argument('--version'" in line
-        )
-        self.assertIn("'beta6-3'", choice_line)
-        self.assertRegex(choice_line, r"default='(?:beta6-[3-9][0-9]*|v[0-9]+\.[0-9]+(?:\.[0-9]+)?)'")
-        lines = verifier.splitlines()
-        start = next(i for i, line in enumerate(lines)
-                     if line.strip() == "if beta6 >= 3:")
-        block = []
-        for line in lines[start + 1:]:
-            if line.strip() and len(line) - len(line.lstrip()) <= 4:
-                break
-            block.append(line)
-        block_text = "\n".join(block)
-        self.assertIn('tools += ("j706f-wipe",)', block_text)
-        for marker in (
-            "b'wipe_policy=ok'",
-            "b'J706F: wipe blocked on protected partition'",
-            "b'J706F: wipe path blocked by protection policy'",
-            "b'J706F: controlled factory reset'",
-            "b'J706F: controlled format data'",
-        ):
-            self.assertIn(marker, block_text)
-
-        android_mk = (ROOT / "bootctrl/Android.mk").read_text()
-        self.assertIn("LOCAL_MODULE := j706f-wipe", android_mk)
-        self.assertIn("LOCAL_SRC_FILES := WipeTool.cpp", android_mk)
-        module = android_mk.split("LOCAL_MODULE := j706f-wipe", 1)[1]
-        module = module.split("include $(BUILD_EXECUTABLE)", 1)[0]
-        self.assertIn("-Wall -Wextra -Werror -std=c++17", module)
-        self.assertIn(
-            "LOCAL_MODULE_PATH := $(TARGET_RECOVERY_ROOT_OUT)/system/bin",
-            module)
-
-        product = (ROOT / "twrp_J706F.mk").read_text()
-        self.assertRegex(
-            product, r"PRODUCT_PACKAGES\s*\+?=.*\bj706f-wipe\b")
 
 
 if __name__ == "__main__":

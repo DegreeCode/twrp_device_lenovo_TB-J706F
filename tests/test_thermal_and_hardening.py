@@ -1,22 +1,13 @@
-"""Host tests for thermal policy, wipe/security hardening, and release inputs."""
+"""Host tests for thermal policy and recovery hardening."""
 
 import hashlib
-import os
 from pathlib import Path
 import re
-import struct
 import subprocess
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-
-
-FAKE_PROPERTIES = (
-    "#pragma once\n"
-    "#define PROP_VALUE_MAX 92\n"
-    'extern "C" int __system_property_get(const char* name, char* value);\n'
-)
+from test_helpers import ROOT, compile_harnesses, make_elf, patch_live_text
 
 
 THERMAL_HARNESS = r"""
@@ -29,6 +20,14 @@ THERMAL_HARNESS = r"""
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
+
+// Advance the monotonic clock deterministically across the cache boundary.
+static time_t nowSec = 100;
+extern "C" int __wrap_clock_gettime(clockid_t clock, struct timespec* time) {
+    assert(clock == CLOCK_MONOTONIC);
+    *time = {nowSec, 0};
+    return 0;
+}
 
 static void writeFile(const std::string& path, const std::string& text) {
     FILE* fp = std::fopen(path.c_str(), "wb");
@@ -190,7 +189,7 @@ int main(int argc, char** argv) {
     assert(cacheMon.readTempC(value) && value == 37);
     writeFile(cacheRoot + "/thermal_zone1/temp", "42000\n");
     assert(cacheMon.readTempC(value) && value == 37);
-    usleep(1100000);
+    ++nowSec;
     // After TTL expiry, EMA moves smoothly upward from 37 C (38-39 C).
     assert(cacheMon.readTempC(value) && value > 37 && value <= 40);
 
@@ -226,24 +225,6 @@ int main(int argc, char** argv) {
     }
     for (auto& worker : workers) worker.join();
     assert(failures.load() == 0);
-    return 0;
-}
-"""
-
-
-WIPE_HARNESS = r"""
-#include "WipePolicy.h"
-#include <cassert>
-#include <string>
-
-int main(int argc, char** argv) {
-    assert(argc == 3);
-    std::string err = "stale";
-    assert(j706f::wipeDirectoryPreservingMedia(argv[1], &err));
-    assert(err.empty());
-    err.clear();
-    assert(!j706f::wipeDirectoryPreservingMedia(argv[2], &err));
-    assert(!err.empty());
     return 0;
 }
 """
@@ -482,113 +463,30 @@ int main(int argc, char** argv) {
 """
 
 
-def make_elf(*, e_type=2, machine=0xB7, version=1, phoff=0,
-             phentsize=0, phnum=0, size=64, ei_class=2, ei_data=1,
-             ei_version=1):
-    header = bytearray(64)
-    header[0:4] = b"\x7fELF"
-    header[4] = ei_class
-    header[5] = ei_data
-    header[6] = ei_version
-    struct.pack_into("<HHI", header, 16, e_type, machine, version)
-    struct.pack_into("<Q", header, 32, phoff)
-    struct.pack_into("<H", header, 54, phentsize)
-    struct.pack_into("<H", header, 56, phnum)
-    if size > 64:
-        header.extend(b"\x00" * (size - 64))
-    return bytes(header)
-
-
 class ThermalAndHardeningTest(unittest.TestCase):
-    def _compile_run(self, source, base, *, includes=(), libs=(),
-                     args=(), extra_flags=()):
-        binary = base / "harness"
-        subprocess.run(
-            ["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
-             *[f"-I{p}" for p in includes], *extra_flags,
-             "-x", "c++", "-", *libs, "-o", str(binary)],
-            input=source, text=True, check=True,
+    @classmethod
+    def setUpClass(cls):
+        cls.binaries = compile_harnesses(
+            cls,
+            thermal=(THERMAL_HARNESS, ("-pthread", "-Wl,--wrap=clock_gettime")),
+            recovery=(RECOVERY_MOCK_HARNESS, ("-lcrypto",)),
+            raw_hash=(RECOVERY_HASH_HARNESS, ("-lcrypto",)),
+            profile=(ROM_PROFILE_HARNESS, ()),
         )
-        subprocess.run([str(binary), *args], check=True)
-
-    def _fake_include(self, base):
-        fake = base / "fake_include"
-        (fake / "sys").mkdir(parents=True)
-        (fake / "sys" / "system_properties.h").write_text(FAKE_PROPERTIES)
-        return fake
 
     def test_thermal_policy(self):
         with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            self._compile_run(
-                THERMAL_HARNESS, base,
-                includes=(ROOT / "bootctrl",), libs=("-pthread",),
-                args=(str(base),),
-            )
-
-    def test_wipe_policy_symlinks_and_depth(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            fake = self._fake_include(base)
-            root = base / "root"
-            (root / "media" / "0" / "DCIM").mkdir(parents=True)
-            (root / "app" / "nested").mkdir(parents=True)
-            (root / "system" / "deep").mkdir(parents=True)
-            (root / "media" / "0" / "DCIM" / "keep.bin").write_bytes(
-                b"keep-media\x00\xff" * 64)
-            (root / "app" / "nested" / "x").write_bytes(b"remove")
-            (root / "system" / "deep" / "y").write_bytes(b"remove")
-            (root / "top.txt").write_bytes(b"remove")
-            outside_file = base / "outside-file"
-            outside_file.write_bytes(b"outside-file-sentinel")
-            outside_dir = base / "outside-dir"
-            outside_dir.mkdir()
-            (outside_dir / "sentinel").write_bytes(b"outside-dir-sentinel")
-            (root / "link_outside").symlink_to(outside_file)
-            (root / "link_media").symlink_to(root / "media")
-            (root / "app" / "escape").symlink_to(outside_dir)
-
-            deep = base / "deep"
-            deep.mkdir()
-            current = deep
-            for index in range(140):
-                current = current / f"d{index}"
-                current.mkdir()
-            (current / "leaf").write_bytes(b"deep-sentinel")
-
-            self._compile_run(
-                WIPE_HARNESS, base,
-                includes=(ROOT / "bootctrl", fake),
-                args=(str(root), str(deep)),
-            )
-            self.assertEqual(
-                (root / "media" / "0" / "DCIM" / "keep.bin").read_bytes(),
-                b"keep-media\x00\xff" * 64)
-            self.assertEqual(sorted(p.name for p in root.iterdir()), ["media"])
-            self.assertEqual(outside_file.read_bytes(), b"outside-file-sentinel")
-            self.assertEqual((outside_dir / "sentinel").read_bytes(),
-                             b"outside-dir-sentinel")
-            self.assertTrue((current / "leaf").exists())
+            subprocess.run([self.binaries / "thermal", tmp], check=True)
 
     def test_recovery_policy_rdev_and_raw_hash(self):
+        subprocess.run([self.binaries / "recovery"], check=True)
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            fake = self._fake_include(base)
-            self._compile_run(
-                RECOVERY_MOCK_HARNESS, base,
-                includes=(ROOT / "bootctrl", fake), libs=("-lcrypto",),
-            )
             payload = bytes(((i * 31 + 7) & 0xFF) for i in range(600000))
             data_file = base / "boot.img"
             data_file.write_bytes(payload)
             expected = hashlib.sha256(payload).hexdigest()
-            self._compile_run(
-                RECOVERY_HASH_HARNESS, base,
-                includes=(ROOT / "bootctrl", fake), libs=("-lcrypto",),
-                args=(str(data_file), expected),
-            )
-        policy = (ROOT / "bootctrl/RecoveryPolicy.h").read_text()
-        self.assertIn("262144", policy)
+            subprocess.run([self.binaries / "raw_hash", data_file, expected], check=True)
 
     def test_rom_profile_elf_and_text_limits(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -606,10 +504,7 @@ class ThermalAndHardeningTest(unittest.TestCase):
                 b"A" * (2 * 1024 * 1024))
             (base / "big.txt").write_bytes(
                 b"B" * (2 * 1024 * 1024 + 1))
-            self._compile_run(
-                ROM_PROFILE_HARNESS, base,
-                includes=(ROOT / "bootctrl",), args=(str(base),),
-            )
+            subprocess.run([self.binaries / "profile", base], check=True)
 
     def test_virt_health_version_case(self):
         check = (ROOT / "tests/virt/check.sh").read_text()
@@ -635,7 +530,7 @@ class ThermalAndHardeningTest(unittest.TestCase):
             self.assertTrue(matched(version), version)
         self.assertFalse(matched("3.7.1_12-J706F-beta1-4"))
 
-    def test_board_patch_and_shell_syntax(self):
+    def test_board_and_patch_thermal_policy(self):
         board = (ROOT / "BoardConfig.mk").read_text()
         self.assertRegex(
             board,
@@ -643,16 +538,12 @@ class ThermalAndHardeningTest(unittest.TestCase):
             r"/sys/class/thermal/thermal_zone24/temp\n",
         )
         self.assertNotIn('TW_CUSTOM_CPU_TEMP_PATH := "', board)
-        patch = (ROOT / "patches/super-size.patch").read_text()
+        patch = patch_live_text("diff --git a/data.cpp", "diff --git a/gui/action.cpp")
         self.assertIn('#include "ThermalPolicy.h"', patch)
         self.assertIn("J706F: CPU thermal sensor ready", patch)
         self.assertIn("getJ706FCpuThermalMonitor", patch)
         self.assertIn("value = std::to_string(temp_c);", patch)
         self.assertNotIn("TWFunc::to_string(temp_c)", patch)
-        for script in sorted(ROOT.rglob("*.sh")):
-            if ".git" in script.parts or ".tmp_test" in script.parts:
-                continue
-            subprocess.run(["sh", "-n", str(script)], check=True)
 
 
 if __name__ == "__main__":

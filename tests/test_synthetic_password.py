@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+from test_helpers import compile_cpp
 
 
 class SyntheticPasswordTest(unittest.TestCase):
@@ -17,6 +17,19 @@ class SyntheticPasswordTest(unittest.TestCase):
 #include <openssl/evp.h>
 #include <string>
 #include <vector>
+
+// Observe the real cleanse while the vector still owns live elements.
+static const std::vector<uint8_t>* watched = nullptr;
+static bool cleansed = false;
+extern "C" void __real_OPENSSL_cleanse(void*, size_t);
+extern "C" void __wrap_OPENSSL_cleanse(void* data, size_t size) {
+    __real_OPENSSL_cleanse(data, size);
+    if (watched && data == watched->data()) {
+        assert(size == 64 && watched->size() == size);
+        for (uint8_t byte : *watched) assert(byte == 0);
+        cleansed = true;
+    }
+}
 
 static void appendBe32(std::string& s, uint32_t v) {
     s.push_back(char(v >> 24));
@@ -152,14 +165,20 @@ int main() {
     assert(kwBad.bytes.empty());
 
     // 9. SecretBuf::clear wipes the backing bytes before clearing the size.
-    SecretBuf wipe;
-    wipe.bytes.assign(64, 0xA5);
-    const uint8_t* wipedPtr = wipe.bytes.data();
-    const size_t wipedLen = wipe.bytes.size();
-    wipe.clear();
-    assert(wipe.bytes.empty());
-    assert(wipe.bytes.capacity() >= wipedLen);
-    for (size_t i = 0; i < wipedLen; ++i) assert(wipedPtr[i] == 0);
+    for (bool explicitClear : {true, false}) {
+        cleansed = false;
+        {
+            SecretBuf wipe;
+            wipe.bytes.assign(64, 0xA5);
+            watched = &wipe.bytes;
+            if (explicitClear) {
+                wipe.clear();
+                assert(cleansed && wipe.bytes.empty());
+            }
+        }
+        watched = nullptr;
+        assert(cleansed);
+    }
 
     // 10. personalizedHash512 produces a full SHA-512 output.
     const auto digest = personalizedHash512("application-id", appId.data(), appId.size());
@@ -170,11 +189,7 @@ int main() {
 """
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "sp_test"
-            subprocess.run(
-                ["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                 "-I", str(ROOT / "bootctrl"), "-x", "c++", "-", "-lcrypto", "-o", str(binary)],
-                input=harness, text=True, check=True,
-            )
+            compile_cpp(harness, binary, libs=("-lcrypto", "-Wl,--wrap=OPENSSL_cleanse"))
             subprocess.run([str(binary)], check=True)
 
 

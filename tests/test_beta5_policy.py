@@ -5,69 +5,17 @@ import subprocess
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-PATCH = (ROOT / "patches/super-size.patch").read_text()
+from test_helpers import compile_cpp, compile_harnesses, patch_live_text, write_fake_properties
 
-
-def patch_added(start_marker, end_marker):
-    """Return an inclusive contiguous added-code region from the patch."""
-    start = PATCH.index(start_marker)
-    end = PATCH.index(end_marker, start) + len(end_marker)
-    lines = PATCH[start:end].splitlines()
-    assert all(line.startswith("+") for line in lines), "markers must select added lines"
-    return "\n".join(line[1:] for line in lines)
-
-
-def patch_added_between(start_marker, end_marker):
-    """Return added code between two added-line markers, excluding the end marker."""
-    start = PATCH.index(start_marker)
-    end = PATCH.index(end_marker, start)
-    lines = PATCH[start:end].splitlines()
-    assert all(line.startswith("+") for line in lines), "markers must select added lines"
-    return "\n".join(line[1:] for line in lines)
-
-
-def patch_added_region(start_marker, end_marker):
-    """Return only added lines within a patch region with mixed context."""
-    start = PATCH.index(start_marker)
-    end = PATCH.index(end_marker, start)
-    return "\n".join(line[1:] for line in PATCH[start:end].splitlines()
-                     if line.startswith("+"))
-
-
-def patch_reconstructed(start_marker, end_marker):
-    """Return patch context and added lines between markers as source text."""
-    start = PATCH.index(start_marker)
-    end = PATCH.index(end_marker, start)
-    lines = []
-    for line in PATCH[start:end].splitlines():
-        if line.startswith(("@@", "diff --git", "index ")):
-            continue
-        if line.startswith(("+", " ", "-")):
-            lines.append(line[1:])
-        else:
-            lines.append(line)
-    return "\n".join(lines)
-
-
-ENFORCE_FUNCTION = patch_added(
-    "+bool EnforceProtectedPartitionsRo() {",
-    "+\treturn ok;\n+}",
-)
+ENFORCE_FUNCTION = patch_live_text(
+    "+bool EnforceProtectedPartitionsRo() {", "+bool AllowControlledUpdater(")
 ALLOW_FUNCTIONS = (
-    patch_added_between("+using Fields = std::map", "+bool EnforceProtectedPartitionsRo() {")
+    patch_live_text("+using Fields = std::map", "+bool EnforceProtectedPartitionsRo() {")
     + "\n"
-    + patch_added_between("+bool AllowControlledUpdater(", "+}  // namespace")
+    + patch_live_text("+bool AllowControlledUpdater(", "+}  // namespace")
 )
-RESTORE_GATE_START = "+\tstruct stat restore_dir = {};"
-_restore_log = '+\t\t\tLOGERR("J706F: restore folder unavailable\\n");'
-RESTORE_GATE_END = "\n+\t}"
-_restore_start = PATCH.index(RESTORE_GATE_START)
-_restore_log_at = PATCH.index(_restore_log, _restore_start)
-_restore_end = PATCH.index(RESTORE_GATE_END, _restore_log_at) + len(RESTORE_GATE_END)
-RESTORE_GATE_FUNCTION = "\n".join(
-    line[1:] for line in PATCH[_restore_start:_restore_end].splitlines()
-)
+RESTORE_GATE_FUNCTION = patch_live_text(
+    "+\tstruct stat restore_dir", "+\tstruct stat pending")
 
 
 HARNESS = r"""
@@ -536,21 +484,10 @@ int main() {
 class Beta5PolicyTest(unittest.TestCase):
     def test_controlled_write_policy_and_headers(self):
         with tempfile.TemporaryDirectory() as tmp:
-            inc = Path(tmp) / "sys"
-            inc.mkdir()
-            (inc / "system_properties.h").write_text(
-                "#pragma once\n"
-                "#define PROP_VALUE_MAX 92\n"
-                'extern "C" int __system_property_get(const char* name, char* value);\n'
-            )
+            write_fake_properties(Path(tmp))
             binary = Path(tmp) / "policy_test"
-            subprocess.run(
-                ["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                 "-I", str(ROOT / "bootctrl"), "-I", tmp,
-                 "-x", "c++", "-", "-lcrypto", "-o", str(binary)],
-                input=HARNESS, text=True, check=True,
-            )
-            subprocess.run([str(binary)], check=True)
+            compile_cpp(HARNESS, binary, include_dirs=(tmp,), libs=("-lcrypto",))
+            subprocess.run([binary], check=True)
 
 
 ENFORCE_HARNESS = r"""
@@ -706,11 +643,6 @@ int main() {
             for (size_t i = 0; i < 33; ++i) {
                 assert(openedPaths[i] == expectedPath(i));
             }
-            // Every remaining partition is still inspected before returning false.
-            for (size_t i = target + 1; i < 33; ++i) {
-                assert(openedPaths[i] == expectedPath(i));
-            }
-            assert(openedPaths.back() == "/dev/block/by-name/super");
             assert(errors.size() == 1);
             if (f == Fault::Open || f == Fault::Regular || f == Fault::Duplicate) {
                 assert(closeCalls == (f == Fault::Open ? 32 : 33));
@@ -741,6 +673,8 @@ int main() {
 
 
 ALLOW_HARNESS = r"""
+// The recovery patch uses the BoringSSL streaming SHA API.
+#define OPENSSL_SUPPRESS_DEPRECATED
 #include <algorithm>
 #include <cassert>
 #include <cstdarg>
@@ -1266,71 +1200,101 @@ int main(int argc, char** argv) {
 """
 
 
+UPDATER = patch_live_text("+static int Run_Update_Binary(", "+namespace {")
+RUN_WRAPPER, EXECUTOR = UPDATER.split("static int Execute_Update_Binary(", 1)
+
+UPDATE_HARNESS = r"""
+#include <cassert>
+#include <string>
+#include <vector>
+
+enum zip_type { UPDATE_BINARY_ZIP_TYPE, AB_OTA_ZIP_TYPE, OTHER };
+enum { INSTALL_SUCCESS, INSTALL_ERROR };
+#define LOGERR(...) ((void)0)
+
+static std::string events;
+static bool preOk, postOk, unlockOk, relockOk, setupOk;
+static bool EnforceProtectedPartitionsRo() {
+    const bool first = events.empty();
+    events += first ? "pre " : "post ";
+    return first ? preOk : postOk;
+}
+
+namespace j706f {
+struct ScopedOtaSlotUnlock {
+    bool unlock(const std::vector<std::string>& parts) {
+        assert(parts.size() == 1 && parts.front() == "boot_b");
+        events += "unlock ";
+        return unlockOk;
+    }
+    bool relock() {
+        events += "relock ";
+        return relockOk;
+    }
+};
+}
+
+// The patch contains only fragments of the executor. Simulate its setup
+// return so the real wrapper must handle failures before a child exists.
+static int Execute_Update_Binary(const char*, int*, zip_type) {
+    events += "setup ";
+    return setupOk ? INSTALL_SUCCESS : INSTALL_ERROR;
+}
+
+""" + RUN_WRAPPER + r"""
+
+int main() {
+    auto run = [](zip_type type, int expected, const char* trace) {
+        events.clear();
+        int wipe = 0;
+        assert(Run_Update_Binary("test.zip", &wipe, type, {"boot_b"}) == expected);
+        assert(events == trace);
+    };
+    preOk = postOk = unlockOk = relockOk = setupOk = true;
+    run(OTHER, INSTALL_ERROR, "");
+    run(UPDATE_BINARY_ZIP_TYPE, INSTALL_SUCCESS, "pre setup post ");
+    preOk = false;
+    run(AB_OTA_ZIP_TYPE, INSTALL_ERROR, "pre ");
+    preOk = true;
+    unlockOk = false;
+    run(AB_OTA_ZIP_TYPE, INSTALL_ERROR, "pre unlock relock post ");
+    unlockOk = true;
+    const char* ota = "pre unlock setup relock post ";
+    run(AB_OTA_ZIP_TYPE, INSTALL_SUCCESS, ota);
+    setupOk = false;
+    run(AB_OTA_ZIP_TYPE, INSTALL_ERROR, ota);
+    setupOk = true;
+    relockOk = false;
+    run(AB_OTA_ZIP_TYPE, INSTALL_ERROR, ota);
+    relockOk = true;
+    postOk = false;
+    run(AB_OTA_ZIP_TYPE, INSTALL_ERROR, ota);
+}
+"""
+
+
 class Beta52PolicyTest(unittest.TestCase):
-    def _compile_run(self, source, extra=(), libs=(), args=()):
-        with tempfile.TemporaryDirectory() as tmp:
-            binary = Path(tmp) / "beta52_test"
-            subprocess.run(
-                ["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                 *extra, "-x", "c++", "-", *libs, "-o", str(binary)],
-                input=source, text=True, check=True,
-            )
-            subprocess.run([str(binary), *args], check=True)
+    @classmethod
+    def setUpClass(cls):
+        cls.binaries = compile_harnesses(
+            cls,
+            enforce=(ENFORCE_HARNESS, ()),
+            allow=(ALLOW_HARNESS, ("-lcrypto",)),
+            restore=(RESTORE_HARNESS, ()),
+            update=(UPDATE_HARNESS, ()),
+        )
 
     def test_enforce_protected_partitions_harness(self):
-        self.assertIn("J706F: cannot enforce read-only protection on %s",
-                      ENFORCE_FUNCTION)
-        self.assertIn('"J706F permanent protected partition count"', ENFORCE_FUNCTION)
-        self.assertIn('"J706F protected partition total"', ENFORCE_FUNCTION)
-        self._compile_run(ENFORCE_HARNESS)
+        subprocess.run([self.binaries / "enforce"], check=True)
 
     def test_allow_controlled_updater_harness(self):
-        for marker in (
-            "J706F: controlled update-binary ZIP allowed",
-            "J706F: ZIP installation denied on unexpected device",
-            "J706F: OTA envelope verified, installation disabled",
-            "J706F: controlled A/B payload.bin OTA allowed",
-            "J706F: OTA device mismatch",
-            "J706F: unsupported OTA package layout",
-        ):
-            self.assertIn(marker, ALLOW_FUNCTIONS)
-        with tempfile.TemporaryDirectory() as tmp:
-            inc = Path(tmp) / "sys"
-            inc.mkdir()
-            (inc / "system_properties.h").write_text(
-                "#pragma once\n"
-                "#define PROP_VALUE_MAX 92\n"
-                'extern "C" int __system_property_get(const char* name, char* value);\n'
-            )
-            binary = Path(tmp) / "allow_test"
-            subprocess.run(
-                ["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                 "-Wno-deprecated-declarations",
-                 "-I", str(ROOT / "bootctrl"), "-I", tmp,
-                 "-x", "c++", "-", "-lcrypto", "-o", str(binary)],
-                input=ALLOW_HARNESS, text=True, check=True,
-            )
-            subprocess.run([str(binary)], check=True)
+        subprocess.run([self.binaries / "allow"], check=True)
 
     def test_restore_storage_gate_source_and_harness(self):
-        restore_added = patch_added_region(
+        restore_added = patch_live_text(
             "int TWPartitionManager::Run_Restore",
             "int TWPartitionManager::Decrypt_Device",
         )
-        self.assertIn(
-            "const bool restore_exists = stat(Restore_Name.c_str(), &restore_dir) == 0 &&",
-            restore_added,
-        )
-        self.assertIn("S_ISDIR(restore_dir.st_mode);", restore_added)
-        self.assertIn('LOGERR("J706F: restore folder unavailable\\n");', restore_added)
-        gate_at = restore_added.index("const bool restore_exists = stat(")
-        mount_at = restore_added.index("if (!Mount_Current_Storage(true))", gate_at)
-        second_stat_at = restore_added.index(
-            "stat(Restore_Name.c_str(), &restore_dir) != 0", mount_at)
-        unavailable_at = restore_added.index("J706F: restore folder unavailable")
-        self.assertLess(gate_at, mount_at)
-        self.assertLess(mount_at, second_stat_at)
-        self.assertLess(second_stat_at, unavailable_at)
         self.assertIn(
             "lstat((Restore_Name + \"/.j706f-incomplete\").c_str(), &pending) == 0 || errno != ENOENT",
             restore_added,
@@ -1347,105 +1311,32 @@ class Beta52PolicyTest(unittest.TestCase):
             restore_added.index("J706F: raw restore size mismatch"),
         )
         with tempfile.TemporaryDirectory() as tmp:
-            self._compile_run(RESTORE_HARNESS, args=(tmp,))
+            subprocess.run([self.binaries / "restore", tmp], check=True)
 
     def test_run_update_binary_patch_invariants(self):
-        updater = patch_reconstructed(
-            "static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype,\n",
-            "\n+namespace {",
-        )
-        denied_at = updater.index(
-            "if (ztype != UPDATE_BINARY_ZIP_TYPE && ztype != AB_OTA_ZIP_TYPE)")
-        pre_log_at = updater.index("J706F: non-updater ZIP execution denied")
-        pre_check_at = updater.index("if (!EnforceProtectedPartitionsRo())")
-        pre_fail_log_at = updater.index(
-            "J706F: partition protection check failed before ZIP install")
-        guard_at = updater.index("j706f::ScopedOtaSlotUnlock otaGuard;")
-        unlock_at = updater.index("otaGuard.unlock(otaPartitions)")
-        pipe_at = updater.index("pipe(pipe_fd);")
-        self.assertLess(denied_at, pre_log_at)
-        self.assertLess(pre_log_at, pre_check_at)
-        self.assertLess(pre_check_at, pre_fail_log_at)
-        self.assertLess(pre_fail_log_at, guard_at)
-        self.assertLess(guard_at, unlock_at)
-        self.assertLess(unlock_at, pipe_at)
-        self.assertIn("J706F: OTA slot unlock failed", updater)
-        self.assertIn("J706F: OTA slot relock failed", updater)
+        wrapper = " ".join(RUN_WRAPPER.split())
+        self.assertIn("ztype != UPDATE_BINARY_ZIP_TYPE && ztype != AB_OTA_ZIP_TYPE", wrapper)
+        pre = wrapper.index("if (!EnforceProtectedPartitionsRo())")
+        unlock = wrapper.index("otaGuard.unlock(")
+        execute = wrapper.index("Execute_Update_Binary(")
+        relock = wrapper.index("otaGuard.relock()")
+        post = wrapper.index("= EnforceProtectedPartitionsRo()", relock)
+        self.assertTrue(pre < unlock < execute < relock < post)
 
-        wait_at = updater.index("int waitrc = TWFunc::Wait_For_Child")
-        ota_relock_at = updater.index("otaGuard.relock();", wait_at)
-        relock_at = updater.index(
-            "const bool relocked = EnforceProtectedPartitionsRo();", wait_at)
-        post_log_at = updater.index(
-            "J706F: partition protection check failed after ZIP install", relock_at)
-        waitrc_at = updater.index("if (waitrc != 0)", wait_at)
-        self.assertLess(wait_at, ota_relock_at)
-        self.assertLess(ota_relock_at, relock_at)
-        self.assertLess(relock_at, post_log_at)
-        self.assertLess(post_log_at, waitrc_at)
-        self.assertIn(
-            "const bool relocked = EnforceProtectedPartitionsRo();\n"
-            "\tif (!relocked) {\n"
-            "\t\tLOGERR(\"J706F: partition protection check failed after ZIP install\\n\");\n"
-            "\t\treturn INSTALL_ERROR;\n"
-            "\t}\n"
-            "\tif (!otaRelocked)\n"
-            "\t\treturn INSTALL_ERROR;\n"
-            "\tif (waitrc != 0)",
-            updater,
-        )
+        executor = " ".join(EXECUTOR.split())
+        self.assertNotIn("pipe(pipe_fd);", executor)
+        for condition in (r"pipe\(pipe_fd\) != 0", "pid < 0"):
+            self.assertRegex(executor, rf"if \({condition}\) \{{[^}}]*return INSTALL_ERROR;")
+        self.assertLess(executor.index("pid < 0"), executor.index("TWFunc::Wait_For_Child"))
 
-    def test_version_and_verifier_invariants(self):
-        board = (ROOT / "BoardConfig.mk").read_text()
-        self.assertRegex(
-            board,
-            r"TW_DEVICE_VERSION := J706F-(?:beta5-2|beta6-[0-9]+|v[0-9]+\.[0-9]+(?:\.[0-9]+)?)\n",
-        )
-        self.assertNotIn("TW_DEVICE_VERSION := J706F-beta5-1", board)
-        verifier = (ROOT / "verify_source.py").read_text()
-        self.assertRegex(verifier, r"default='(?:beta5-2|beta6-[0-9]+|v[0-9]+\.[0-9]+(?:\.[0-9]+)?)'")
-        choice_line = next(
-            line for line in verifier.splitlines()
-            if "parser.add_argument('--version'" in line
-        )
-        self.assertIn("'beta5-2'", choice_line)
-        self.assertIn(
-            'beta5 = int(args.version.rsplit("-", 1)[1]) if args.version.startswith("beta5-") else 0',
-            verifier,
-        )
-        lines = verifier.splitlines()
-        beta52_index = next(
-            i for i, line in enumerate(lines) if line.strip() == "if beta5 >= 2:"
-        )
-        block = []
-        for line in lines[beta52_index + 1:]:
-            if line.strip() and len(line) - len(line.lstrip()) <= 4:
-                break
-            block.append(line)
-        beta52_block = "\n".join(block)
-        for marker in (
-            "b'J706F: restore folder unavailable'",
-            "b'J706F: controlled update-binary ZIP allowed'",
-            "b'J706F: partition protection check failed before ZIP install'",
-            "b'J706F: partition protection check failed after ZIP install'",
-            "b'J706F: non-updater ZIP execution denied'",
-        ):
-            self.assertIn(marker, beta52_block)
-        beta51_blocks = []
-        for beta51_index, line in enumerate(lines):
-            if line.strip() != "if beta5 >= 1:":
-                continue
-            beta51_block = []
-            for body_line in lines[beta51_index + 1:]:
-                if body_line.strip() and len(body_line) - len(body_line.lstrip()) <= 4:
-                    break
-                beta51_block.append(body_line)
-            beta51_blocks.append("\n".join(beta51_block))
-        self.assertTrue(any(
-            "b'J706F: flashed verified image to '" in block and
-            "b'J706F: restored verified raw partition '" in block
-            for block in beta51_blocks
-        ))
+        raw = patch_live_text("bool TWPartition::Raw_Read_Write(",
+                              "uint64_t TWPartition::Get_Max_FileSize(")
+        self.assertRegex(" ".join(raw.split()),
+                         r"fstat\(dest_fd, &dst\) != 0 \|\| !S_ISBLK\(dst.st_mode\) \|\| "
+                         r"dst.st_rdev != write_guard\.rdev\(\)\) \{[^}]*goto exit;")
+
+    def test_run_update_binary_guard_harness(self):
+        subprocess.run([self.binaries / "update"], check=True)
 
 
 if __name__ == "__main__":

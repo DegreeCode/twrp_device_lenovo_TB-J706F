@@ -30,7 +30,7 @@ body:
       label: Partition Safety Impact
       description: |
         Does this feature require write access to any block device or storage mount?
-        Note: The 19 permanent factory/DRM/baseband partitions (`persist`, `ssd`, `keystore`, `modemst1`, `modemst2`, `fsg`, `fsc`, etc.) must always remain read-only (`BLKROSET=1`).
+        The 19 permanent partitions listed in [SECURITY.md](https://github.com/DegreeCode/twrp_device_lenovo_TB-J706F/blob/next/SECURITY.md) must remain read-only (`BLKROSET=1`).
     validations:
       required: true
 

@@ -1,28 +1,24 @@
-# Unofficial TWRP 12.1 for Lenovo TB-J706F (`J706F-v1.1.0`)
+# Unofficial TWRP 12.1 for Lenovo TB-J706F (`J706F-v1.1.1`)
 
-Unofficial device tree and safety-hardened recovery stack for the **Lenovo Tab P11 Pro (`TB-J706F`, Qualcomm SM7150 / Snapdragon 730G)**, built on TWRP 12.1 and verified on **S630601 ROW (Android 11)** plus ZUI 14 / Android 12+ custom-ROM profile support.
+This unofficial TWRP 12.1 device tree targets the **Lenovo Tab P11 Pro (TB-J706F, Snapdragon 730G)**. Device testing used S630601 ROW (Android 11). The recovery includes live CPU temperature reporting and a Korean UI under **Settings → Language**.
 
-## Architecture & Security Model
+## Safety model
 
-- **2-Tier Partition Protection (`ProtectJ706FPartitions` + `RecoveryPolicy.h`)**:
-  - At boot, all **33 ROW partitions** are locked read-only (`BLKROSET=1` with `BLKROGET==1` readback and distinct `st_rdev` checks).
-  - **19 Permanent Protected Partitions (never unlocked or wiped)**: `persist`, `ssd`, `keystore`, `frp`, `fpinfo`, `lenovocust`, `lenovoraw`, `cdt`, `ddr`, `devinfo`, `dip`, `spunvm`, `limits`, `uefivarstore`, `secdata`, `modemst1`, `modemst2`, `fsg`, `fsc`.
-  - **3 Private OS State Partitions**: `userdata`, `metadata`, `misc` (isolated from `recovery.fstab`; `userdata`/`metadata` only unlockable via `ScopedWipeUnlock` inside `controlledFactoryReset` / `controlledFormatData` after fail-closed FBE key eviction).
-  - **Controlled OS Writes**: Active-slot `/boot`, `/recovery`, and `/dtbo` support verified `Flash_Image` (boot/recovery header v2, DTBO `0xd7b7ab1e`) and SHA-256 + `.j706f-*` identity-bound raw backup/restore (including `/tmp` and `/sdcard` without removable media) via RAII `ScopedBlockWriteUnlock`.
-- **Controlled ZIP & ADB Sideload**: Standard `update-binary` ZIPs and `adb sideload` run on `J706F` with unconditional pre/post 33-partition `BLKROSET=1` enforcement. Controlled A/B `payload.bin` OTA ZIPs are accepted only on real `J706F` devices after `CrAU` v2 envelope/hash checks and a strict `DeltaArchiveManifest` allowlist scan (OS partitions only); the inactive slot + `super` are unblocked through RAII `ScopedOtaSlotUnlock` for the updater run and relocked before the 33-partition read-only check. Lab mode remains read-only.
-- **Controlled Writable Removable Storage**: `/external_sd` and `/usb-otg` are mounted `rw,nosuid,nodev` on the two allowlisted ROW host controllers so GUI backups can target microSD and USB-C OTG directly; internal `/data` and `/sdcard` remain read-only, and logical partitions stay `ro,noload`.
-- **Read-Only FBE Decryption & Multi-ROM Profiles**: Hardware-backed Keymaster HIDL 4.0 / 4.1 + Gatekeeper 1.0 read-only `/data` decryption (PIN / pattern / password, `/sdcard` RO bind + MTP exposure, automatic key eviction on lock/cancel), driven by `j706f-profile` (`row_a11_s630601` strict 30-file SHA-256 pinning default, plus `zui14_a12` with strict 30-entry `j706f-zui14.sha256` vendor pinning — including ZUI 14.0.280 frozen SDK 30 vendor detection — and fail-closed `custom_rom` VINTF/UFS-fstab/ARM64-ELF verification). Android 11 legacy flat keystore blobs are preferred, with read-only `?immutable=1` fallback to Android 12+ Keystore 2.0 `persistent.sqlite` (`synthetic_password_<hex>`), including fail-closed rejection of super-encrypted `blobmetadata`. AIDL KeyMint and `metadata_encryption` profiles remain fail-closed.
-- **SM7150 UFS A/B Boot Control**: Dynamic Primary + Backup GPT validation (`alt_lba - 4`), Qualcomm Type GUID swap + attribute updates preserving non-A/B factory entries, 40-byte `UFS_IOCTL_QUERY` `bBootLunEn` switching, transactional rollback, and fail-closed `populated()` + `xbl` checks.
-- **Dynamic CPU Thermal Sensor (`ThermalPolicy.h`)**: Resolves live Qualcomm SM7150 TSENS CPU thermal zones (`cpu-1-*-usr`, `cpuss-*-usr`, `cpu-0-*-usr`) by sysfs `type`, ignoring the dummy `pm6150-tz` zone (`thermal_zone0`, fixed 37°C), with thread-safe `CLOCK_MONOTONIC` caching and signed base-10 rounding.
-- **Korean Language Pack (`twres/languages/ko.xml`)**: Full Korean UI translation bundled with `TW_EXTRA_LANGUAGES := true` (`DroidSansFallback.ttf` Hangul glyph support), selectable from Settings → Language.
+- **Partition protection.** Recovery locks 33 ROW partitions read-only at startup. The [19 permanently protected partitions](SECURITY.md#security-model--safety-invariants) stay locked throughout recovery operations. Slot switching requires a populated target.
+- **Images and backups.** Verified image flashing targets only active-slot `boot`, `recovery`, and `dtbo`. Raw restores check the device profile, slot, partition, size, and SHA-256 digest. Use removable media for backups or `/tmp` for temporary copies. Decrypted `/sdcard` is a **read-only restore source**.
+- **Storage.** Allowlisted microSD (`/external_sd`) and USB-C OTG (`/usb-otg`) hosts mount with `rw,nosuid,nodev`. Logical partitions mount with `ro,noload`. File-based encryption (FBE) sessions mount `/data` read-only and expose `/sdcard` read-only over MTP.
+- **Wipes.** Format Data locks `/data` and evicts keys before formatting, while Factory Reset fails closed when `/data/unencrypted` is present to avoid deleting the FBE keys needed to read encrypted `/data/media`.
+- **ZIP and ADB sideload.** Recovery checks partition protection before and after installation. A/B `payload.bin` updates require a verified envelope, hashes, and an OS-only partition manifest. Recovery temporarily unlocks only the requested inactive-slot targets and unlocks `super` only when the manifest includes logical partitions. Lab mode blocks OTA installation.
+- **Vendor verification.** S630601 ROW uses 30 SHA-256 pins. Strict ZUI 14 SHA-256 pinning applies only to `14.0.280_230626` with Keymaster 4.0 and `j706f-zui14.sha256` present. The recovery also supports Keymaster HIDL 4.1 and read-only Android 12+ Keystore 2.0 lookups.
 
-### Built-in Recovery Tools
-- `j706f-fbe` (`--status`, `--check-hardware`): Storage isolation, fscrypt v1/v2 parser, and HIDL/AIDL HAL probe.
-- `j706f-profile` (`--inspect`, `--check`, `--env`): Multi-ROM `/vendor` profile & VINTF/fstab/ELF verifier.
-- `j706f-decrypt` / `j706f-data.sh` / `j706f-security.sh`: Read-only FBE unlock/lock session management.
-- `j706f-stage`: Read-only encrypted file staging to `tmpfs` (FBE v1/v2).
-- `j706f-bootctl` (`--status`, `--set-active A|B`): Live BootControl HAL, `sde`/`sda` GPT, `bBootLunEn`, and slot occupancy tool.
-- `j706f-wipe` (`--check-policy`, `--dry-run-factory-reset /tmp/...`): Wipe/format policy audit and safe `/tmp` dry-run tool.
+## Built-in Recovery Tools
+
+- `j706f-fbe` (`--status`, `--check-hardware`) checks storage isolation, fscrypt policies, and security HALs.
+- `j706f-profile` (`--inspect`, `--check`, `--env`) identifies and verifies the installed vendor profile.
+- `j706f-decrypt`, `j706f-data.sh`, and `j706f-security.sh` manage read-only FBE sessions.
+- `j706f-stage` stages encrypted files in `tmpfs` without writing to the source.
+- `j706f-bootctl` (`--status`, `--set-active A|B`) checks slot occupancy and controls the active slot.
+- `j706f-wipe` (`--check-policy`, `--dry-run-factory-reset /tmp/...`) checks wipe policy and exercises the media-preserving wiper on a `/tmp/` scratch directory (deletes non-`media` entries inside that `/tmp/` directory without touching `/data` or block devices).
 
 ## Build Instructions
 
@@ -41,7 +37,7 @@ repo init -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aos
 repo sync -c -j8 --no-tags --no-clone-bundle
 ```
 
-Apply the recovery patch, sync the device tree, and prepare stock kernel/DTB/DTBO/Goodix blobs:
+Apply the recovery patch, sync the device tree, and prepare stock kernel/DTB/DTBO/Goodix blobs.
 
 ```bash
 DEVICE="$BUILD_ROOT/device/lenovo/J706F"
@@ -57,7 +53,7 @@ python3 -B "$DEVICE/build.py" --prepare \
     --tools "$BUILD_ROOT/system/tools/mkbootimg" --out "$BUILD_ROOT/out"
 ```
 
-Build and verify the `v1.1.0` recovery image:
+Build and verify the `v1.1.1` recovery image.
 
 ```bash
 cd "$BUILD_ROOT"
@@ -69,7 +65,7 @@ mka recoveryimage
 # Host unit tests and image verifier
 cd "$DEVICE_TREE"
 python3 -m unittest discover -v tests
-python3 verify_source.py --version v1.1.0 \
+python3 verify_source.py --version v1.1.1 \
     --stock "$STOCK" \
     --image "$BUILD_ROOT/out/target/product/J706F/recovery.img" \
     --tools /path/to/avb-and-mkbootimg-tools
@@ -79,26 +75,36 @@ The output image is `out/target/product/J706F/recovery.img`.
 
 ## Known Limitations
 
-- **Removable Hardware Unverified**: Writable `/external_sd` and `/usb-otg` mount policy is implemented and host-verified; physical microSD hotplug, USB-C OTG host mode, and Lenovo stylus pen input still require validation on physical accessories (RAM-backed media fixtures passed in QEMU).
-- **A/B `payload.bin` OTA & Slot B**: Controlled A/B `payload.bin` OTA installation is implemented and host-verified (strict manifest allowlist, inactive-slot + `super` scoped unlock, post-install 33-partition relock), but real-device flashing and live slot B switching remain pending until slot B is populated (`J706F: target slot not populated`). Lab mode keeps OTA installation disabled.
-- **KeyMint AIDL / Metadata Encryption**: Profiles detecting KeyMint AIDL or `metadata_encryption` still fail closed cleanly rather than attempting unverified decryption.
+- Physical microSD hotplug, USB-C OTG backups, and Lenovo stylus input still need hardware testing.
+- Full A/B OTA installation and live slot switching still need a populated slot B.
+- ZUI 14 and Android 12+ custom ROM FBE need live validation. Recovery refuses decryption for KeyMint AIDL and `metadata_encryption` profiles.
+- Flashed-recovery and destructive end-to-end checks remain open. See [TODO.md](TODO.md) for the validation plan.
 
 ## Emergency Recovery Guide
 
-1. **Prefer Temporary RAM Boot First**: Always test new builds without modifying the stock recovery partition:
+1. **Try a temporary RAM boot first.** From the build root, test recovery without flashing it.
+
    ```bash
    fastboot boot out/target/product/J706F/recovery.img
    ```
-2. **Restore Stock `boot_a` / `dtbo_a` / `recovery_a` via Fastboot**:
-   Keep verified copies of your stock `boot_a.img`, `dtbo_a.img`, and `recovery_a.img`. If the OS fails to boot after a modification, enter bootloader (`Volume Down + Power` or `adb reboot bootloader`) and reflash the verified stock image:
+
+2. **Identify the active slot before restoring stock images.** Enter the bootloader with Volume Down + Power or `adb reboot bootloader`. Run `fastboot getvar current-slot`. Stop if the result is unclear. Use verified stock images for the installed firmware and that slot, named with the matching suffix (for example, `boot_a.img` or `boot_b.img`).
+
    ```bash
-   fastboot flash boot_a boot_a.img
-   fastboot flash dtbo_a dtbo_a.img
-   fastboot flash recovery_a recovery_a.img
-   fastboot reboot
+   read -r -p "Active slot reported by fastboot (a or b): " slot
+   case "$slot" in
+     a|b)
+       fastboot flash "boot_${slot}" "boot_${slot}.img" &&
+       fastboot flash "dtbo_${slot}" "dtbo_${slot}.img" &&
+       fastboot flash "recovery_${slot}" "recovery_${slot}.img" &&
+       fastboot reboot
+       ;;
+     *) echo "Unknown slot. No images flashed." >&2 ;;
+   esac
    ```
-3. **Never Flash or Erase Permanent Protected Partitions**: Never use `fastboot erase`/`flash` on `persist`, `ssd`, `keystore`, `modemst1`, `modemst2`, `fsg`, `fsc`, `devinfo`, `lenovocust`, or `lenovoraw`. Doing so permanently destroys Widevine L1 DRM keys, calibration, or baseband identity.
-4. **Hard Brick Fallback**: If bootloader (`abl`) or XBL (`sdb`/`sdc`) is ever damaged outside TWRP, recover via Qualcomm EDL (9008) with the official S630601 ROW QFIL package while preserving factory partitions.
+
+3. **Never flash or erase the [permanently protected partitions](SECURITY.md#security-model--safety-invariants).** Doing so can destroy calibration data, baseband identity, or Widevine L1 keys.
+4. **If bootloader damage prevents fastboot access**, use Qualcomm EDL (9008) with the official S630601 ROW QFIL package and preserve all factory partitions.
 
 ## License & Disclaimer
 

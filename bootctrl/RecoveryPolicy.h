@@ -41,53 +41,67 @@ inline bool privateMount(const std::string& path) {
     return false;
 }
 
-// Block aliases too, before mount helpers, fsck or formatting can run.
-inline bool permanentProtectedBlock(const std::string& path) {
-    if (path.empty()) return false;
-    struct stat target{};
-    const bool block = stat(path.c_str(), &target) == 0 && S_ISBLK(target.st_mode);
-    for (const char* name : {"persist", "ssd", "keystore", "frp", "fpinfo",
-                             "lenovocust", "lenovoraw", "cdt", "ddr", "devinfo",
-                             "dip", "spunvm", "limits", "uefivarstore", "secdata",
-                             "modemst1", "modemst2", "fsg", "fsc"}) {
-        const std::string canonical = std::string("/dev/block/by-name/") + name;
-        if (path == name || path == canonical) return true;
-        struct stat original{};
-        if (block && stat(canonical.c_str(), &original) == 0 &&
-            S_ISBLK(original.st_mode) && original.st_rdev == target.st_rdev) return true;
-    }
-    return false;
-}
+inline constexpr const char* kPermanentProtectedNames[] = {
+    "persist", "ssd", "keystore", "frp", "fpinfo", "lenovocust", "lenovoraw",
+    "cdt", "ddr", "devinfo", "dip", "spunvm", "limits", "uefivarstore",
+    "secdata", "modemst1", "modemst2", "fsg", "fsc",
+};
+inline constexpr size_t kPermanentProtectedCount =
+    sizeof(kPermanentProtectedNames) / sizeof(kPermanentProtectedNames[0]);
 
-inline bool privateBlock(const std::string& path) {
-    if (permanentProtectedBlock(path)) return true;
-    if (path.empty()) return false;
-    struct stat target{};
-    const bool block = stat(path.c_str(), &target) == 0 && S_ISBLK(target.st_mode);
-    // A partition name alone does not prove it contains a DRM key. Deny
-    // opaque private state as well as the permanent factory partitions.
-    for (const char* name : {"userdata", "metadata", "misc"}) {
-        const std::string canonical = std::string("/dev/block/by-name/") + name;
-        if (path == name || path == canonical) return true;
-        struct stat original{};
-        if (block && stat(canonical.c_str(), &original) == 0 &&
-            S_ISBLK(original.st_mode) && original.st_rdev == target.st_rdev) return true;
-    }
-    return false;
-}
+inline constexpr const char* kPrivateProtectedNames[] = {"userdata", "metadata", "misc"};
+inline constexpr size_t kPrivateProtectedCount =
+    sizeof(kPrivateProtectedNames) / sizeof(kPrivateProtectedNames[0]);
 
-inline bool isProtectedRdev(dev_t rdev) {
-    for (const char* name : {"persist", "ssd", "keystore", "frp", "fpinfo",
-                             "lenovocust", "lenovoraw", "cdt", "ddr", "devinfo",
-                             "dip", "spunvm", "limits", "uefivarstore", "secdata",
-                             "modemst1", "modemst2", "fsg", "fsc",
-                             "userdata", "metadata", "misc"}) {
-        const std::string canonical = std::string("/dev/block/by-name/") + name;
+inline constexpr const char* kAll33ProtectedNames[] = {
+    "boot_a", "boot_b", "recovery_a", "recovery_b", "dtbo_a", "dtbo_b",
+    "vbmeta_a", "vbmeta_b", "vbmeta_system_a", "vbmeta_system_b", "super",
+    "metadata", "userdata", "misc", "persist", "ssd", "keystore", "frp",
+    "fpinfo", "lenovocust", "lenovoraw", "cdt", "ddr", "devinfo", "dip",
+    "spunvm", "limits", "uefivarstore", "secdata", "modemst1", "modemst2",
+    "fsg", "fsc",
+};
+inline constexpr size_t kAll33ProtectedCount =
+    sizeof(kAll33ProtectedNames) / sizeof(kAll33ProtectedNames[0]);
+
+namespace recovery_detail {
+
+inline bool matchesRdev(dev_t rdev, const char* const* names, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        const std::string canonical = std::string("/dev/block/by-name/") + names[i];
         struct stat original{};
         if (stat(canonical.c_str(), &original) == 0 &&
             S_ISBLK(original.st_mode) && original.st_rdev == rdev) return true;
     }
     return false;
+}
+
+// Block aliases too, before mount helpers, fsck or formatting can run.
+inline bool matchesBlock(const std::string& path, const char* const* names, size_t count) {
+    if (path.empty()) return false;
+    for (size_t i = 0; i < count; ++i) {
+        if (path == names[i] || path == std::string("/dev/block/by-name/") + names[i])
+            return true;
+    }
+    struct stat target{};
+    return stat(path.c_str(), &target) == 0 && S_ISBLK(target.st_mode) &&
+           matchesRdev(target.st_rdev, names, count);
+}
+
+}  // namespace recovery_detail
+
+inline bool permanentProtectedBlock(const std::string& path) {
+    return recovery_detail::matchesBlock(path, kPermanentProtectedNames, kPermanentProtectedCount);
+}
+
+inline bool privateBlock(const std::string& path) {
+    return permanentProtectedBlock(path) ||
+           recovery_detail::matchesBlock(path, kPrivateProtectedNames, kPrivateProtectedCount);
+}
+
+inline bool isProtectedRdev(dev_t rdev) {
+    return recovery_detail::matchesRdev(rdev, kPermanentProtectedNames, kPermanentProtectedCount) ||
+           recovery_detail::matchesRdev(rdev, kPrivateProtectedNames, kPrivateProtectedCount);
 }
 
 inline bool lab() {
@@ -237,10 +251,6 @@ inline std::string rawRecord(const std::string& mount, int fd) {
     return record + "\n";
 }
 
-inline std::string bootRecord(int fd) {
-    return rawRecord("/boot", fd);
-}
-
 inline std::string rawIdentityFile(const std::string& folder, const std::string& mount) {
     const std::string name = mount.size() > 1 && mount[0] == '/' ? mount.substr(1) : mount;
     return folder + "/.j706f-" + name;
@@ -265,11 +275,6 @@ inline bool bindRawImage(const std::string& folder, const std::string& mount,
     return close(fd) == 0 && ok;
 }
 
-inline bool bindBoot(const std::string& folder, const std::string& image,
-                     const std::string& device) {
-    return bindRawImage(folder, "/boot", image, device);
-}
-
 inline bool matchesRawImage(const std::string& folder, const std::string& mount, int source) {
     const auto expected = rawRecord(mount, source);
     if (expected.empty() || expected.size() > 256) return false;
@@ -285,9 +290,6 @@ inline bool matchesRawImage(const std::string& folder, const std::string& mount,
     return ok;
 }
 
-inline bool matchesBoot(const std::string& folder, int source) {
-    return matchesRawImage(folder, "/boot", source);
-}
 // Check the v2 layout used by ROW boot images. Reject sparse, truncated,
 // recovery and out-of-bounds inputs. This is a format check, not AVB.
 inline bool validBootHeader(const unsigned char* data, size_t headerLen, uint64_t totalSize) {

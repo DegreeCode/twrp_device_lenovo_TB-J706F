@@ -4,7 +4,8 @@
 
 | Version / Branch | Supported |
 | --- | --- |
-| `v1.0` / `next` | :white_check_mark: Yes |
+| `v1.1.x` / `next` | :white_check_mark: Yes |
+| `v1.0` / `v1.0.x` | :x: No |
 | `beta*` / `alpha*` pre-releases | :x: No |
 
 ## Security Model & Safety Invariants
@@ -38,7 +39,7 @@ To help reproduce and fix the issue quickly, please include:
 This is an unofficial, community-maintained project handled on a best-effort basis:
 
 - **Initial acknowledgement**: Target within **7 days**.
-- **Triage & fix**: Confirmed safety/security regressions affecting `next` / `v1.0` are prioritized, verified with host tests and non-destructive `fastboot boot` checks, and disclosed after a fix is available.
+- **Triage & fix**: Confirmed safety/security regressions affecting `v1.1.x` / `next` are prioritized, verified with host tests and non-destructive `fastboot boot` checks, and disclosed after a fix is available.
 
 ## Scope
 

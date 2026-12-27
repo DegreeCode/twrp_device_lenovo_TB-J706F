@@ -49,6 +49,8 @@ int checkPolicy() {
     return 1;
 }
 
+// Run the media-preserving wiper only in a /tmp/ scratch directory.
+// This deletes scratch contents except media, without touching /data or block devices.
 int dryRunFactoryReset(const char* directory) {
     if (!directory || !*directory) {
         std::fprintf(stderr, "J706F: dry-run requires a directory\n");
@@ -86,6 +88,8 @@ int main(int argc, char** argv) {
     }
     std::fprintf(stderr,
                  "usage: j706f-wipe --check-policy | "
-                 "--dry-run-factory-reset <dir>\n");
+                 "--dry-run-factory-reset /tmp/<scratch-dir>\n"
+                 "  Dry run deletes everything except media in the scratch directory "
+                 "without touching /data or block devices.\n");
     return 2;
 }

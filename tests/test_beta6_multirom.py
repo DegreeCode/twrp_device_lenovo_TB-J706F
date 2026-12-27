@@ -1,28 +1,19 @@
 """Host tests for Beta 6-2 multi-firmware / ROM security profile support."""
 
-import os
 from pathlib import Path
 import re
-import struct
 import subprocess
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+from test_helpers import (
+    F2FS_INLINE, F2FS_INLINE_METADATA, KEYMINT_AIDL_MANIFEST, compile_cpp,
+    create_rom_vendor, get_cached_profile_tool, hidl_manifest, make_elf,
+    standard_binaries,
+)
 
 ROW_INCREMENTAL = "TB-J706F_USR_S630601_2308281216_Q00067_ROW"
 
-F2FS_INLINE = (
-    "/dev/block/by-name/userdata /data f2fs "
-    "noatime,nosuid,nodev,discard,inlinecrypt "
-    "latemount,wait,check,formattable,fileencryption=ice,wrappedkey\n"
-)
-F2FS_INLINE_METADATA = (
-    F2FS_INLINE.replace(
-        "fileencryption=ice,wrappedkey",
-        "fileencryption=ice,wrappedkey,metadata_encryption=aes-256-xts",
-    )
-)
 EXT4_INLINE = (
     "/dev/block/by-name/userdata /data ext4 "
     "noatime,nosuid,nodev,inlinecrypt "
@@ -38,61 +29,6 @@ EMMC_DECOY = (
 )
 
 
-def arm64_elf(machine=0xB7):
-    header = (
-        b"\x7fELF"
-        + bytes([2, 1, 1, 0])
-        + b"\x00" * 8
-        + struct.pack("<HHI", 2, machine, 1)
-    )
-    return header + b"\x00" * (64 - len(header))
-
-
-ELF_OK = arm64_elf()
-ELF_X86 = arm64_elf(0x3E)
-
-
-def hidl_manifest(km_version="4.0"):
-    return f"""<manifest version="1.0" type="device">
-  <hal format="hidl">
-    <name>android.hardware.keymaster</name>
-    <transport>hwbinder</transport>
-    <version>{km_version}</version>
-    <interface><name>IKeymasterDevice</name><instance>default</instance></interface>
-  </hal>
-  <hal format="hidl">
-    <name>android.hardware.gatekeeper</name>
-    <transport>hwbinder</transport>
-    <version>1.0</version>
-    <interface><name>IGatekeeper</name><instance>default</instance></interface>
-  </hal>
-</manifest>
-"""
-
-
-KEYMINT_AIDL_MANIFEST = """<manifest version="1.0" type="device">
-  <hal format="aidl">
-    <name>android.hardware.security.keymint</name>
-    <version>1</version>
-    <fqname>IKeyMintDevice/default</fqname>
-  </hal>
-  <hal format="hidl">
-    <name>android.hardware.gatekeeper</name>
-    <version>1.0</version>
-  </hal>
-</manifest>
-"""
-
-
-def standard_binaries(km_version="4.0"):
-    return {
-        "bin/qseecomd": ELF_OK,
-        "bin/hw/vendor.qti.hardware.qseecom@1.0-service": ELF_OK,
-        f"bin/hw/android.hardware.keymaster@{km_version}-service-qti": ELF_OK,
-        "bin/hw/android.hardware.gatekeeper@1.0-service-qti": ELF_OK,
-    }
-
-
 def make_props(**overrides):
     props = {
         "ro.vendor.build.type": "user",
@@ -104,26 +40,6 @@ def make_props(**overrides):
     }
     props.update(overrides)
     return props
-
-
-def make_fixture(base, name, *, props=None, fstabs=None, manifests=None,
-                 binaries=None):
-    root = base / name
-    (root / "etc").mkdir(parents=True, exist_ok=True)
-    if props is not None:
-        text = "".join(f"{key}={value}\n" for key, value in props.items())
-        (root / "build.prop").write_text(text)
-    for fstab_name, content in (fstabs or {}).items():
-        (root / "etc" / fstab_name).write_text(content)
-    for rel, content in (manifests or {}).items():
-        target = root / "etc" / "vintf" / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content)
-    for rel, content in (binaries or {}).items():
-        target = root / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(content)
-    return root
 
 
 HARNESS = r"""
@@ -358,7 +274,11 @@ int main(int argc, char** argv) {
 
 
 class Beta6MultiRomTest(unittest.TestCase):
-    def _make_fixtures(self, base):
+    @classmethod
+    def setUpClass(cls):
+        directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(directory.cleanup)
+        base = cls.base = Path(directory.name)
         etc = base / "etc"
         etc.mkdir()
         (etc / "j706f-row.sha256").write_text("dummy\n")
@@ -366,23 +286,22 @@ class Beta6MultiRomTest(unittest.TestCase):
         etc_zui.mkdir()
         (etc_zui / "j706f-zui14.sha256").write_text("dummy\n")
 
-        (base / "outside_elf").write_bytes(ELF_OK)
+        (base / "outside_elf").write_bytes(make_elf())
 
-        make_fixture(
+        create_rom_vendor(
             base, "row_a11", props=make_props(),
             fstabs={
                 "fstab.default": F2FS_INLINE,
                 "fstab.qcom": F2FS_INLINE,
                 "fstab.emmc": EMMC_DECOY,
             },
-            manifests={"manifest.xml": hidl_manifest("4.0")},
             binaries={
                 **standard_binaries("4.0"),
-                "bin/hw/android.hardware.keymaster@4.1-service-qti": ELF_OK,
+                "bin/hw/android.hardware.keymaster@4.1-service-qti": make_elf(),
             },
         )
 
-        make_fixture(
+        create_rom_vendor(
             base, "zui_aidl",
             props=make_props(**{
                 "ro.vendor.build.version.incremental":
@@ -390,9 +309,7 @@ class Beta6MultiRomTest(unittest.TestCase):
                 "ro.vendor.build.version.release": "12",
                 "ro.vendor.build.version.sdk": "31",
             }),
-            fstabs={"fstab.default": F2FS_INLINE},
             manifests={"manifest.xml": KEYMINT_AIDL_MANIFEST},
-            binaries=standard_binaries("4.0"),
         )
 
         zui_props = make_props(**{
@@ -401,27 +318,17 @@ class Beta6MultiRomTest(unittest.TestCase):
             "ro.vendor.build.version.release": "12",
             "ro.vendor.build.version.sdk": "32",
         })
-        make_fixture(
+        create_rom_vendor(
             base, "zui_hidl40", props=zui_props,
-            fstabs={"fstab.default": F2FS_INLINE},
             manifests={"manifest/platform.xml": hidl_manifest("4.0")},
-            binaries=standard_binaries("4.0"),
         )
 
-        make_fixture(
-            base, "zui_hidl41",
-            props=make_props(**{
-                "ro.vendor.build.version.incremental":
-                    "14.0.280_230626",
-                "ro.vendor.build.version.release": "12",
-                "ro.vendor.build.version.sdk": "32",
-            }),
-            fstabs={"fstab.default": F2FS_INLINE},
+        create_rom_vendor(
+            base, "zui_hidl41", props=zui_props, km_version="4.1",
             manifests={"manifest/platform.xml": hidl_manifest("4.1")},
-            binaries=standard_binaries("4.1"),
         )
 
-        make_fixture(
+        create_rom_vendor(
             base, "zui_fingerprint",
             props=make_props(**{
                 "ro.vendor.build.version.incremental": "OEM_CUSTOM_J706F",
@@ -430,275 +337,154 @@ class Beta6MultiRomTest(unittest.TestCase):
                 "ro.vendor.build.fingerprint":
                     "Lenovo/TB-J706F/ZUI14:12/eng/release-keys",
             }),
-            fstabs={"fstab.default": F2FS_INLINE},
-            manifests={"manifest.xml": hidl_manifest("4.0")},
-            binaries=standard_binaries("4.0"),
         )
 
         lineage_props = make_props(**{
             "ro.vendor.build.version.incremental": "lineage_J706F",
             "ro.vendor.build.type": "userdebug",
         })
-        make_fixture(
+        create_rom_vendor(
             base, "custom_ext4", props=lineage_props,
             fstabs={"fstab.default": EXT4_INLINE},
-            manifests={"manifest.xml": hidl_manifest("4.0")},
-            binaries=standard_binaries("4.0"),
         )
-        make_fixture(
+        create_rom_vendor(
             base, "custom_meta", props=lineage_props,
             fstabs={"fstab.default": F2FS_INLINE_METADATA},
-            manifests={"manifest.xml": hidl_manifest("4.0")},
-            binaries=standard_binaries("4.0"),
         )
 
-        make_fixture(
+        create_rom_vendor(
             base, "sweet",
             props=make_props(**{
                 "ro.product.vendor.device": "sweet",
                 "ro.vendor.build.version.incremental": "lineage_sweet",
             }),
-            fstabs={"fstab.default": F2FS_INLINE},
-            manifests={"manifest.xml": hidl_manifest("4.0")},
-            binaries=standard_binaries("4.0"),
         )
-        make_fixture(
+        create_rom_vendor(
             base, "missing_buildprop", props=None,
-            fstabs={"fstab.default": F2FS_INLINE},
-            manifests={"manifest.xml": hidl_manifest("4.0")},
-            binaries=standard_binaries("4.0"),
         )
 
-        escape = make_fixture(
+        escape = create_rom_vendor(
             base, "row_escape", props=make_props(),
-            fstabs={"fstab.default": F2FS_INLINE},
-            manifests={"manifest.xml": hidl_manifest("4.0")},
-            binaries=standard_binaries("4.0"),
         )
         gate = escape / "bin/hw/android.hardware.gatekeeper@1.0-service-qti"
         gate.unlink()
-        os.symlink(str(base / "outside_elf"), str(gate))
+        gate.symlink_to(base / "outside_elf")
 
-        make_fixture(
+        create_rom_vendor(
             base, "row_badarch", props=make_props(),
-            fstabs={"fstab.default": F2FS_INLINE},
-            manifests={"manifest.xml": hidl_manifest("4.0")},
             binaries={
                 **standard_binaries("4.0"),
-                "bin/hw/android.hardware.keymaster@4.0-service-qti": ELF_X86,
+                "bin/hw/android.hardware.keymaster@4.0-service-qti": make_elf(machine=0x3E),
             },
         )
-        make_fixture(
+        create_rom_vendor(
             base, "row_nonelf", props=make_props(),
-            fstabs={"fstab.default": F2FS_INLINE},
-            manifests={"manifest.xml": hidl_manifest("4.0")},
             binaries={
                 **standard_binaries("4.0"),
                 "bin/hw/android.hardware.keymaster@4.0-service-qti":
                     b"#!/system/bin/sh\nexit 0\n",
             },
         )
-        world = make_fixture(
+        world = create_rom_vendor(
             base, "row_world_writable", props=make_props(),
-            fstabs={"fstab.default": F2FS_INLINE},
-            manifests={"manifest.xml": hidl_manifest("4.0")},
-            binaries=standard_binaries("4.0"),
         )
         (world / "bin/hw/android.hardware.gatekeeper@1.0-service-qti").chmod(
             0o666)
 
         missing_hal = standard_binaries("4.0")
         del missing_hal["bin/hw/android.hardware.gatekeeper@1.0-service-qti"]
-        make_fixture(
+        create_rom_vendor(
             base, "row_missing_hal", props=make_props(),
-            fstabs={"fstab.default": F2FS_INLINE},
-            manifests={"manifest.xml": hidl_manifest("4.0")},
             binaries=missing_hal,
         )
-        make_fixture(
+        create_rom_vendor(
             base, "row_vfat", props=make_props(),
             fstabs={"fstab.default": VFAT},
-            manifests={"manifest.xml": hidl_manifest("4.0")},
-            binaries=standard_binaries("4.0"),
         )
-        make_fixture(
+        create_rom_vendor(
             base, "row_emmc_only", props=make_props(),
             fstabs={"fstab.emmc": EMMC_DECOY},
-            manifests={"manifest.xml": hidl_manifest("4.0")},
-            binaries=standard_binaries("4.0"),
         )
 
     def test_host_rom_profile_harness(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            self._make_fixtures(base)
-            binary = base / "beta6_multirom_test"
-            subprocess.run(
-                ["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                 "-I", str(ROOT / "bootctrl"), "-x", "c++", "-",
-                 "-o", str(binary)],
-                input=HARNESS, text=True, check=True,
-            )
-            subprocess.run([str(binary), tmp], check=True)
+        binary = self.base / "beta6_multirom_test"
+        compile_cpp(HARNESS, binary)
+        subprocess.run([binary, self.base], check=True)
 
     def test_profile_tool_cli(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            self._make_fixtures(base)
-            binary = base / "j706f-profile"
-            subprocess.run(
-                ["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                 "-I", str(ROOT / "bootctrl"),
-                 str(ROOT / "bootctrl/ProfileTool.cpp"),
-                 "-o", str(binary)],
-                check=True,
-            )
-            row = str(base / "row_a11")
-            inspect = subprocess.run(
-                [str(binary), "--inspect", row],
-                capture_output=True, text=True,
-            )
-            self.assertEqual(inspect.returncode, 0, inspect.stderr)
-            for line in (
-                "profile_id=row_a11_s630601",
-                "pin_mode=strict_sha256",
-                "vendor_sdk=30",
-                "hal_keymaster=hidl_4_0",
-                "hal_gatekeeper=hidl_1_0",
-                "fstab_source=fstab.default",
-                "data_fs=f2fs",
-                "data_mount_opts=ro,inlinecrypt,disable_roll_forward",
-                "metadata_encryption=none",
-                "elf_verified=1",
-                "unlock_supported=1",
-                "reason=",
-            ):
-                self.assertIn(line, inspect.stdout)
-
-            check = subprocess.run(
-                [str(binary), "--check", row],
-                capture_output=True, text=True,
-            )
-            self.assertEqual(check.returncode, 0, check.stderr)
-            self.assertNotIn("profile rejected", check.stderr)
-
-            env = subprocess.run(
-                [str(binary), "--env", row],
-                capture_output=True, text=True,
-            )
-            self.assertEqual(env.returncode, 0, env.stderr)
-            allowed = re.compile(r"^[A-Za-z0-9._/,:-]*$")
-            expected_keys = {
-                "PROFILE_ID", "PIN_MODE", "PIN_FILE", "DATA_FS",
-                "DATA_MOUNT_OPTS", "HAL_KEYMASTER", "UNLOCK_SUPPORTED",
-                "REASON",
-            }
-            values = {}
-            for line in env.stdout.strip().splitlines():
-                key, sep, value = line.partition("=")
-                self.assertEqual(sep, "=")
-                self.assertIn(key, expected_keys)
-                self.assertRegex(value, allowed)
-                values[key] = value
-            self.assertEqual(set(values), expected_keys)
-            self.assertEqual(values["PROFILE_ID"], "row_a11_s630601")
-            self.assertEqual(values["PIN_MODE"], "strict_sha256")
-            self.assertEqual(values["HAL_KEYMASTER"], "hidl_4_0")
-            self.assertEqual(values["UNLOCK_SUPPORTED"], "1")
-
-            sweet = str(base / "sweet")
-            bad_inspect = subprocess.run(
-                [str(binary), "--inspect", sweet],
-                capture_output=True, text=True,
-            )
-            self.assertEqual(bad_inspect.returncode, 1)
-            bad_check = subprocess.run(
-                [str(binary), "--check", sweet],
-                capture_output=True, text=True,
-            )
-            self.assertEqual(bad_check.returncode, 1)
-            self.assertIn("J706F: profile rejected (", bad_check.stderr)
-            bad_env = subprocess.run(
-                [str(binary), "--env", sweet],
-                capture_output=True, text=True,
-            )
-            self.assertEqual(bad_env.returncode, 1)
-            self.assertIn("UNLOCK_SUPPORTED=0", bad_env.stdout)
-
-    def test_scripts_manifest_and_build_inputs(self):
-        security_path = ROOT / "recovery/root/j706f-security.sh"
-        data_path = ROOT / "recovery/root/j706f-data.sh"
-        for script in (security_path, data_path):
-            subprocess.run(["sh", "-n", str(script)], check=True)
-        security = security_path.read_text()
-        data = data_path.read_text()
-        for text in (security, data):
-            self.assertIn("slot=$(getprop ro.boot.slot_suffix)", text)
-            self.assertRegex(text, r'case "\$slot" in _a\|_b\)')
-            self.assertIn('vendor_name="vendor${slot}"', text)
-            self.assertIn("/dev/block/mapper/${vendor_name}", text)
-            self.assertNotIn("vendor_a", text)
-            self.assertIn("j706f-profile --env /vendor", text)
-        self.assertIn('test -f "$PIN_FILE"', security)
-        self.assertIn('sha256sum -c "$PIN_FILE"', security)
-        self.assertIn("strict_sha256", security)
-        self.assertIn("dynamic_elf_verified", security)
-        self.assertIn("J706F: verified read-only ROW security stack", security)
-        self.assertIn(
-            'J706F: verified read-only security stack ($PROFILE_ID)', security)
-        self.assertIn("j706f-keymaster-41", security)
-        self.assertIn('km_svc=j706f-keymaster-41', security)
-        self.assertIn("hidl android.hardware.keymaster@4.1::IKeymasterDevice/default registered", security)
-        self.assertIn("${HAL_KEYMASTER:-hidl_4_0}", security)
-        self.assertIn("case \"${DATA_FS:-}\" in", data)
-        for option in ("ro,inlinecrypt,disable_roll_forward",
-                       "ro,disable_roll_forward", "ro,noload"):
-            self.assertIn(option, data)
-
-        conf = (ROOT / "recovery/root/j706f-profiles.conf").read_text()
-        for profile in ("row_a11_s630601", "zui14_a12", "custom_rom"):
-            self.assertIn(profile, conf)
-        self.assertIn("fail-closed", conf.lower())
-
-        board = (ROOT / "BoardConfig.mk").read_text()
-        self.assertRegex(board, r"TW_DEVICE_VERSION := J706F-(?:beta6-[2-9][0-9]*|v[0-9]+\.[0-9]+(?:\.[0-9]+)?)\n")
-        verifier = (ROOT / "verify_source.py").read_text()
-        choice_line = next(
-            line for line in verifier.splitlines()
-            if "parser.add_argument('--version'" in line
+        base = self.base
+        binary = get_cached_profile_tool()
+        row = str(base / "row_a11")
+        inspect = subprocess.run(
+            [str(binary), "--inspect", row],
+            capture_output=True, text=True,
         )
-        self.assertIn("'beta6-1'", choice_line)
-        self.assertIn("'beta6-2'", choice_line)
-        self.assertRegex(choice_line, r"default='(?:beta6-[2-9][0-9]*|v[0-9]+\.[0-9]+(?:\.[0-9]+)?)'")
-        self.assertIn("if beta6 >= 2:", verifier)
-        for token in (
-            'tools += ("j706f-profile",)',
-            "j706f-profiles.conf",
-            "b'row_a11_s630601'",
-            "b'zui14_a12'",
-            "b'custom_rom'",
-            "b'j706f-profile'",
+        self.assertEqual(inspect.returncode, 0, inspect.stderr)
+        for line in (
+            "profile_id=row_a11_s630601",
+            "pin_mode=strict_sha256",
+            "vendor_sdk=30",
+            "hal_keymaster=hidl_4_0",
+            "hal_gatekeeper=hidl_1_0",
+            "fstab_source=fstab.default",
+            "data_fs=f2fs",
+            "data_mount_opts=ro,inlinecrypt,disable_roll_forward",
+            "metadata_encryption=none",
+            "elf_verified=1",
+            "unlock_supported=1",
+            "reason=",
         ):
-            self.assertIn(token, verifier)
+            self.assertIn(line, inspect.stdout)
 
-        android_mk = (ROOT / "bootctrl/Android.mk").read_text()
-        self.assertIn("LOCAL_MODULE := j706f-profile", android_mk)
-        self.assertIn("LOCAL_SRC_FILES := ProfileTool.cpp", android_mk)
-        block = android_mk.split("LOCAL_MODULE := j706f-profile", 1)[1]
-        block = block.split("include $(BUILD_EXECUTABLE)", 1)[0]
-        self.assertIn("-Wall -Wextra -Werror -std=c++17", block)
-        self.assertIn(
-            "LOCAL_MODULE_PATH := $(TARGET_RECOVERY_ROOT_OUT)/system/bin",
-            block)
-        product = (ROOT / "twrp_J706F.mk").read_text()
-        self.assertRegex(product, r"PRODUCT_PACKAGES\s*\+?=.*\bj706f-profile\b")
-        self.assertIn(
-            "j706f-profiles.conf:recovery/root/system/etc/j706f-profiles.conf",
-            product)
+        check = subprocess.run(
+            [str(binary), "--check", row],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(check.returncode, 0, check.stderr)
+        self.assertNotIn("profile rejected", check.stderr)
 
-        fbe = (ROOT / "bootctrl/FbeStatus.cpp").read_text()
-        self.assertIn("fscrypt_v1_parser=%s", fbe)
-        self.assertIn("fscrypt_v2_parser=%s", fbe)
+        env = subprocess.run(
+            [str(binary), "--env", row],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(env.returncode, 0, env.stderr)
+        allowed = re.compile(r"^[A-Za-z0-9._/,:-]*$")
+        expected_keys = {
+            "PROFILE_ID", "PIN_MODE", "PIN_FILE", "DATA_FS",
+            "DATA_MOUNT_OPTS", "HAL_KEYMASTER", "UNLOCK_SUPPORTED",
+            "REASON",
+        }
+        values = {}
+        for line in env.stdout.strip().splitlines():
+            key, sep, value = line.partition("=")
+            self.assertEqual(sep, "=")
+            self.assertIn(key, expected_keys)
+            self.assertRegex(value, allowed)
+            values[key] = value
+        self.assertEqual(set(values), expected_keys)
+        self.assertEqual(values["PROFILE_ID"], "row_a11_s630601")
+        self.assertEqual(values["PIN_MODE"], "strict_sha256")
+        self.assertEqual(values["HAL_KEYMASTER"], "hidl_4_0")
+        self.assertEqual(values["UNLOCK_SUPPORTED"], "1")
+
+        sweet = str(base / "sweet")
+        bad_inspect = subprocess.run(
+            [str(binary), "--inspect", sweet],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(bad_inspect.returncode, 1)
+        bad_check = subprocess.run(
+            [str(binary), "--check", sweet],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(bad_check.returncode, 1)
+        self.assertIn("J706F: profile rejected (", bad_check.stderr)
+        bad_env = subprocess.run(
+            [str(binary), "--env", sweet],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(bad_env.returncode, 1)
+        self.assertIn("UNLOCK_SUPPORTED=0", bad_env.stdout)
 
 
 if __name__ == "__main__":

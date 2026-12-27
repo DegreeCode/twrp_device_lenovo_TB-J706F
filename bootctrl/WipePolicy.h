@@ -25,25 +25,6 @@
 
 namespace j706f {
 
-inline constexpr const char* kPermanentProtectedNames[] = {
-    "persist", "ssd", "keystore", "frp", "fpinfo", "lenovocust", "lenovoraw",
-    "cdt", "ddr", "devinfo", "dip", "spunvm", "limits", "uefivarstore",
-    "secdata", "modemst1", "modemst2", "fsg", "fsc",
-};
-inline constexpr size_t kPermanentProtectedCount =
-    sizeof(kPermanentProtectedNames) / sizeof(kPermanentProtectedNames[0]);
-
-inline constexpr const char* kAll33ProtectedNames[] = {
-    "boot_a", "boot_b", "recovery_a", "recovery_b", "dtbo_a", "dtbo_b",
-    "vbmeta_a", "vbmeta_b", "vbmeta_system_a", "vbmeta_system_b", "super",
-    "metadata", "userdata", "misc", "persist", "ssd", "keystore", "frp",
-    "fpinfo", "lenovocust", "lenovoraw", "cdt", "ddr", "devinfo", "dip",
-    "spunvm", "limits", "uefivarstore", "secdata", "modemst1", "modemst2",
-    "fsg", "fsc",
-};
-inline constexpr size_t kAll33ProtectedCount =
-    sizeof(kAll33ProtectedNames) / sizeof(kAll33ProtectedNames[0]);
-
 namespace wipe_detail {
 
 inline bool setError(std::string* err, const std::string& message) {
@@ -281,6 +262,15 @@ private:
     dev_t rdev_ = 0;
 };
 
+inline bool hasFbeMetadata(const std::string& root) {
+    struct stat st{};
+    errno = 0;
+    return lstat((root + "/unencrypted").c_str(), &st) == 0 || errno != ENOENT;
+}
+
+inline constexpr char kFbeWipeError[] =
+    "refusing media-preserving wipe on FBE /data; use Format Data";
+
 inline bool wipeDirectoryPreservingMedia(const std::string& data_root,
                                          std::string* err = nullptr) {
     if (err) err->clear();
@@ -291,6 +281,7 @@ inline bool wipeDirectoryPreservingMedia(const std::string& data_root,
     if (lstat(data_root.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
         return wipe_detail::setError(err, "data root is not a directory");
     }
+    if (hasFbeMetadata(data_root)) return wipe_detail::setError(err, kFbeWipeError);
     return wipe_detail::removeContentsNoFollow(data_root, true, err);
 }
 
@@ -323,6 +314,7 @@ inline bool controlledFactoryReset(std::string* err = nullptr) {
     if (!isPathMounted("/data")) {
         return wipe_detail::setError(err, "/data is not mounted");
     }
+    if (hasFbeMetadata("/data")) return wipe_detail::setError(err, kFbeWipeError);
     if (!wipe_detail::lockTypeUnlocked(err)) return false;
     if (!wipe_detail::verifyPermanentProtectedRo(err)) return false;
     if (isPathMounted("/sdcard") && umount("/sdcard") != 0) {
@@ -331,6 +323,7 @@ inline bool controlledFactoryReset(std::string* err = nullptr) {
 
     ScopedWipeUnlock guard;
     if (!guard.unlock("/dev/block/by-name/userdata")) {
+        (void)verifyAll33ProtectedRo();
         return wipe_detail::setError(err, "cannot unlock userdata");
     }
     bool ok = true;
@@ -362,8 +355,9 @@ inline bool controlledFactoryReset(std::string* err = nullptr) {
             record("cannot remount /data read-only");
         }
     }
-    if (!lockReadOnlyDataStrict()) record("cannot lock read-only data session");
+    // Key eviction requires BLKROGET == 1, even after a failed remount.
     if (!guard.relock()) record("cannot relock userdata");
+    if (!lockReadOnlyDataStrict()) record("cannot lock read-only data session");
     if (!verifyAll33ProtectedRo()) record("33 protected partitions not read-only");
     return ok;
 }
@@ -437,7 +431,7 @@ inline bool controlledFormatData(std::string* err = nullptr) {
                           "/dev/block/by-name/userdata"})) {
         ok = false;
     }
-    if (ok && !verifyAll33ProtectedRo()) {
+    if (!verifyAll33ProtectedRo()) {
         record("33 protected partitions not read-only");
     }
     return ok;

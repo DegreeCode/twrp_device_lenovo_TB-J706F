@@ -1,12 +1,11 @@
 """Host tests for Beta 6-1 controlled Qualcomm UFS A/B slot control."""
 
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+from test_helpers import compile_cpp
 
 HARNESS = r"""
 #include <algorithm>
@@ -681,67 +680,8 @@ class Beta6BootControlTest(unittest.TestCase):
     def test_host_gpt_and_ufs_harness(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "beta6_bootctrl_test"
-            subprocess.run(
-                ["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                 "-I", str(ROOT / "bootctrl"),
-                 "-x", "c++", "-", "-lz", "-Wl,--wrap=ioctl", "-o", str(binary)],
-                input=HARNESS, text=True, check=True,
-            )
+            compile_cpp(HARNESS, binary, libs=("-lz", "-Wl,--wrap=ioctl"))
             subprocess.run([str(binary), tmp], check=True)
-
-    def test_version_verifier_and_build_inputs(self):
-        board = (ROOT / "BoardConfig.mk").read_text()
-        self.assertRegex(board, r"TW_DEVICE_VERSION := J706F-(?:beta6-[1-9][0-9]*|v[0-9]+\.[0-9]+(?:\.[0-9]+)?)\n")
-
-        verifier = (ROOT / "verify_source.py").read_text()
-        choice_line = next(
-            line for line in verifier.splitlines()
-            if "parser.add_argument('--version'" in line
-        )
-        self.assertIn("'beta6-1'", choice_line)
-        self.assertRegex(choice_line, r"default='(?:beta6-[1-9][0-9]*|v[0-9]+\.[0-9]+(?:\.[0-9]+)?)'")
-        self.assertIn(
-            'beta6 = int(args.version.rsplit("-", 1)[1]) if args.version.startswith("beta6-") else 0',
-            verifier,
-        )
-        self.assertIn(
-            'if beta6 >= 1:\n        beta5 = 2',
-            verifier,
-        )
-        lines = verifier.splitlines()
-        beta6_index = next(
-            i for i, line in enumerate(lines)
-            if line.strip() == "if beta6 >= 1:"
-            and i > next(j for j, l in enumerate(lines) if l.strip() == "if beta5 >= 2:")
-        )
-        block = []
-        for line in lines[beta6_index + 1:]:
-            if line.strip() and len(line) - len(line.lstrip()) <= 4:
-                break
-            block.append(line)
-        beta6_block = "\n".join(block)
-        self.assertIn('tools += ("j706f-bootctl",)', beta6_block)
-        self.assertIn("b'J706F: target slot not populated'", beta6_block)
-        self.assertIn("b'J706F: switched active slot to '", beta6_block)
-        self.assertIn("BOOT_HAL", beta6_block)
-
-        android_mk = (ROOT / "bootctrl/Android.mk").read_text()
-        self.assertIn("LOCAL_MODULE := j706f-bootctl", android_mk)
-        self.assertIn("LOCAL_SRC_FILES := BootCtlTool.cpp", android_mk)
-        self.assertIn(
-            "LOCAL_MODULE_PATH := $(TARGET_RECOVERY_ROOT_OUT)/system/bin",
-            android_mk,
-        )
-        module_block = android_mk.split("LOCAL_MODULE := j706f-bootctl", 1)[1]
-        module_block = module_block.split("include $(BUILD_EXECUTABLE)", 1)[0]
-        self.assertIn("-Wall -Wextra -Werror -std=c++17", module_block)
-        self.assertIn("liblp", module_block)
-
-        product = (ROOT / "twrp_J706F.mk").read_text()
-        self.assertRegex(
-            product,
-            r"PRODUCT_PACKAGES\s*\+?=.*\bj706f-bootctl\b",
-        )
 
 
 if __name__ == "__main__":

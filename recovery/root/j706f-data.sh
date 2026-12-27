@@ -36,34 +36,52 @@ bind_media_ro() {
     return 0
 }
 
-lock_session() {
-    if is_mounted /sdcard; then
-        umount /sdcard || true
-    fi
-    if [ -f "$REFS" ] && is_mounted /data; then
-        while IFS= read -r ref; do
-            [ -n "$ref" ] || continue
-            j706f-decrypt --evict "$ref" || true
-        done <"$REFS"
-    fi
-    if is_mounted /data; then
-        umount /data || true
-    fi
-    if is_mounted /data; then
-        data_unmounted=0
-    else
-        rm -f "$REFS" "$LOCK_TYPE"
-        data_unmounted=1
-    fi
-    sh /system/etc/j706f-security.sh stop || true
-    if is_mounted /vendor; then
-        umount /vendor || true
-    fi
-    if [ "$data_unmounted" != 1 ]; then
-        echo 'J706F: failed to unmount /data' >&2
+unmount_session_path() {
+    if is_mounted "$1" && { ! umount "$1" || is_mounted "$1"; }; then
+        echo "J706F: failed to unmount $1" >&2
         return 1
     fi
     return 0
+}
+
+lock_session() {
+    sdcard_ok=1
+    evict_ok=1
+    data_ok=1
+    cleanup_ok=1
+    unmount_session_path /sdcard || sdcard_ok=0
+    if [ -f "$REFS" ]; then
+        if is_mounted /data; then
+            while IFS= read -r ref || [ -n "$ref" ]; do
+                [ -n "$ref" ] || continue
+                if ! j706f-decrypt --evict "$ref"; then
+                    echo 'J706F: failed to evict /data key' >&2
+                    evict_ok=0
+                fi
+            done <"$REFS" || {
+                echo 'J706F: failed to read /data key references' >&2
+                evict_ok=0
+            }
+        elif [ -s "$REFS" ]; then
+            echo 'J706F: /data is not mounted; cannot evict key references' >&2
+            evict_ok=0
+        fi
+    fi
+    unmount_session_path /data || data_ok=0
+    if ! sh /system/etc/j706f-security.sh stop; then
+        echo 'J706F: failed to stop security services' >&2
+        cleanup_ok=0
+    fi
+    unmount_session_path /vendor || cleanup_ok=0
+
+    if [ "$evict_ok" = 1 ]; then
+        rm -f "$REFS"
+    fi
+    if [ "$sdcard_ok" != 1 ] || [ "$evict_ok" != 1 ] || [ "$data_ok" != 1 ]; then
+        return 1
+    fi
+    rm -f "$LOCK_TYPE"
+    [ "$cleanup_ok" = 1 ]
 }
 
 load_profile() {

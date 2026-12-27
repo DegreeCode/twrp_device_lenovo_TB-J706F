@@ -362,7 +362,7 @@ index 184cb16..5c7d397 100755
 
  	if (part_settings->PM_Method == PM_BACKUP) {
  		srcfn = Actual_Block_Device;
-@@ -2815,25 +2856,59 @@ bool TWPartition::Raw_Read_Write(PartitionSettings *part_settings) {
+@@ -2815,25 +2856,69 @@ bool TWPartition::Raw_Read_Write(PartitionSettings *part_settings) {
  		}
  	}
  	else {
@@ -428,11 +428,21 @@ index 184cb16..5c7d397 100755
 +		}
 +		write_unlocked = true;
 +		dest_fd = open(destfn.c_str(), O_WRONLY | O_LARGEFILE | O_CLOEXEC);
++		if (dest_fd >= 0) {
++			struct stat dst{};
++			if (fstat(dest_fd, &dst) != 0 || !S_ISBLK(dst.st_mode) ||
++			    dst.st_rdev != write_guard.rdev()) {
++				LOGERR("J706F: restore destination mismatch for %s\n", destfn.c_str());
++				close(dest_fd);
++				dest_fd = -1;
++				goto exit;
++			}
++		}
 +	}
  	if (dest_fd < 0) {
  		gui_msg(Msg(msg::kError, "error_opening_strerr=Error opening: '{1}' ({2})")(destfn.c_str())(strerror(errno)));
  		goto exit;
-@@ -2879,21 +2954,42 @@ bool TWPartition::Raw_Read_Write(PartitionSettings *part_settings) {
+@@ -2879,21 +2964,42 @@ bool TWPartition::Raw_Read_Write(PartitionSettings *part_settings) {
  	}
  	if (part_settings->progress)
  		part_settings->progress->UpdateDisplayDetails(true);
@@ -485,7 +495,7 @@ index 184cb16..5c7d397 100755
  	return ret;
  }
 
-@@ -3296,44 +3392,8 @@ uint64_t TWPartition::Get_Max_FileSize() {
+@@ -3296,44 +3402,8 @@ uint64_t TWPartition::Get_Max_FileSize() {
  	return maxFileSize - 1;
  }
 
@@ -1307,7 +1317,7 @@ index 6abccea..086f698 100755
  #include <sys/mman.h>
  #include <sys/stat.h>
  #include <sys/wait.h>
-@@ -153,10 +162,30 @@ static int Prepare_Update_Binary(ZipArchiveHandle Zip) {
+@@ -153,10 +162,50 @@ static int Prepare_Update_Binary(ZipArchiveHandle Zip) {
  }
 
 
@@ -1316,11 +1326,10 @@ index 6abccea..086f698 100755
 +bool EnforceProtectedPartitionsRo();
 +}
 +
++static int Execute_Update_Binary(const char *path, int* wipe_cache, zip_type ztype);
++
 +static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype,
 +                             const std::vector<std::string>& otaPartitions) {
- 	int ret_val, pipe_fd[2], status, zip_verify;
- 	char buffer[1024];
- 	FILE* child_data;
 +	if (ztype != UPDATE_BINARY_ZIP_TYPE && ztype != AB_OTA_ZIP_TYPE) {
 +		LOGERR("J706F: non-updater ZIP execution denied\n");
 +		return INSTALL_ERROR;
@@ -1330,41 +1339,53 @@ index 6abccea..086f698 100755
 +		return INSTALL_ERROR;
 +	}
 +	j706f::ScopedOtaSlotUnlock otaGuard;
-+	if (ztype == AB_OTA_ZIP_TYPE) {
-+		if (otaPartitions.empty() || !otaGuard.unlock(otaPartitions)) {
-+			LOGERR("J706F: OTA slot unlock failed\n");
-+			return INSTALL_ERROR;
-+		}
++	const bool ota = ztype == AB_OTA_ZIP_TYPE;
++	const bool ready = !ota || (!otaPartitions.empty() && otaGuard.unlock(otaPartitions));
++	int result = INSTALL_ERROR;
++	if (!ready) {
++		LOGERR("J706F: OTA slot unlock failed\n");
++	} else {
++		// Keep every updater exit, including setup failures, inside this guard.
++		result = Execute_Update_Binary(path, wipe_cache, ztype);
 +	}
- 	pipe(pipe_fd);
++	const bool otaRelocked = !ota || otaGuard.relock();
++	if (ready && !otaRelocked)
++		LOGERR("J706F: OTA slot relock failed\n");
++	const bool relocked = EnforceProtectedPartitionsRo();
++	if (!relocked)
++		LOGERR("J706F: partition protection check failed after ZIP install\n");
++	if (!otaRelocked || !relocked || result != INSTALL_SUCCESS)
++		return INSTALL_ERROR;
++	return INSTALL_SUCCESS;
++}
++
++static int Execute_Update_Binary(const char *path, int* wipe_cache, zip_type ztype) {
+ 	int ret_val, pipe_fd[2], status, zip_verify;
+ 	char buffer[1024];
+ 	FILE* child_data;
+-	pipe(pipe_fd);
++	if (pipe(pipe_fd) != 0) {
++		LOGERR("J706F: cannot create updater pipe\n");
++		return INSTALL_ERROR;
++	}
 
  	std::vector<std::string> args;
-@@ -171,6 +200,8 @@ static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype)
+@@ -171,6 +220,6 @@ static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype)
      if (ret_val) {
          close(pipe_fd[0]);
          close(pipe_fd[1]);
-+        if (ztype == AB_OTA_ZIP_TYPE && !otaGuard.relock())
-+            LOGERR("J706F: OTA slot relock failed\n");
-         return ret_val;
+-        return ret_val;
++        return INSTALL_ERROR;
      }
 
-@@ -232,12 +263,225 @@ static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype)
+@@ -232,12 +281,216 @@ static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype)
  	fclose(child_data);
 
++	if (pid < 0) {
++		LOGERR("J706F: updater fork failed\n");
++		return INSTALL_ERROR;
++	}
  	int waitrc = TWFunc::Wait_For_Child(pid, &status, "Updater");
-+	bool otaRelocked = true;
-+	if (ztype == AB_OTA_ZIP_TYPE) {
-+		otaRelocked = otaGuard.relock();
-+		if (!otaRelocked)
-+			LOGERR("J706F: OTA slot relock failed\n");
-+	}
-+	const bool relocked = EnforceProtectedPartitionsRo();
-+	if (!relocked) {
-+		LOGERR("J706F: partition protection check failed after ZIP install\n");
-+		return INSTALL_ERROR;
-+	}
-+	if (!otaRelocked)
-+		return INSTALL_ERROR;
  	if (waitrc != 0)
  		return INSTALL_ERROR;
 
@@ -1574,7 +1595,7 @@ index 6abccea..086f698 100755
  int TWinstall_zip(const char* path, int* wipe_cache, bool check_for_digest) {
  	int ret_val, zip_verify = 1, unmount_system = 1, reflashtwrp = 0;
 
-@@ -295,6 +539,12 @@ int TWinstall_zip(const char* path, int* wipe_cache, bool check_for_digest) {
+@@ -295,6 +548,12 @@ int TWinstall_zip(const char* path, int* wipe_cache, bool check_for_digest) {
  		return INSTALL_CORRUPT;
  	}
 
@@ -1587,7 +1608,7 @@ index 6abccea..086f698 100755
  	if (unmount_system) {
  		gui_msg("unmount_system=Unmounting System...");
  		if(!PartitionManager.UnMount_By_Path(PartitionManager.Get_Android_Root_Path(), true)) {
-@@ -319,7 +569,7 @@ int TWinstall_zip(const char* path, int* wipe_cache, bool check_for_digest) {
+@@ -319,7 +578,7 @@ int TWinstall_zip(const char* path, int* wipe_cache, bool check_for_digest) {
  		} else {
  			ret_val = Prepare_Update_Binary(Zip);
  			if (ret_val == INSTALL_SUCCESS)
@@ -1596,7 +1617,7 @@ index 6abccea..086f698 100755
  		}
  	} else {
  		std::string ab_binary_name(AB_OTA);
-@@ -334,7 +584,7 @@ int TWinstall_zip(const char* path, int* wipe_cache, bool check_for_digest) {
+@@ -334,7 +593,7 @@ int TWinstall_zip(const char* path, int* wipe_cache, bool check_for_digest) {
  			PartitionManager.Mount_By_Path("/vendor", false);
  			TWFunc::copy_file("/system/bin/sh", "/tmp/sh", 0755);
  			mount("/tmp/sh", "/system/bin/sh", "auto", MS_BIND, NULL);

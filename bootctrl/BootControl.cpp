@@ -2,10 +2,10 @@
 #include "LabGpt.h"
 #include <errno.h>
 #include "RecoveryPolicy.h"
+#include "SlotProbe.h"
 #include "UfsSlotControl.h"
 
 #include <android-base/unique_fd.h>
-#include <liblp/liblp.h>
 #include <linux/magic.h>
 #include <memory>
 #include <mutex>
@@ -15,9 +15,7 @@
 
 #include <android/hardware/boot/1.2/IBootControl.h>
 #include <fcntl.h>
-#include <linux/fs.h>
 #include <log/log.h>
-#include <sys/ioctl.h>
 #include <sys/system_properties.h>
 #include <unistd.h>
 
@@ -53,63 +51,7 @@ bool readModel(j706f::LabDisk& disk) {
 }
 
 bool populated(uint32_t target) {
-    const std::string suffix = j706f::kSuffix[target];
-    for (const auto* part : {"boot", "recovery"}) {
-        const auto path = std::string("/dev/block/by-name/") + part + suffix;
-        android::base::unique_fd fd(open(path.c_str(), O_RDONLY | O_CLOEXEC));
-        uint8_t header[48];
-        uint64_t capacity = 0;
-        if (!fd.ok() || TEMP_FAILURE_RETRY(read(fd, header, sizeof(header))) != ssize_t(sizeof(header)) ||
-            memcmp(header, "ANDROID!", 8) || ioctl(fd, BLKGETSIZE64, &capacity) ||
-            j706f::load<uint32_t>(header + 36) != 4096 ||
-            j706f::load<uint32_t>(header + 40) != 2) return false;
-        const uint64_t kernel = j706f::load<uint32_t>(header + 8);
-        const uint64_t ramdisk = j706f::load<uint32_t>(header + 16);
-        if (!kernel || !ramdisk || 4096 + ((kernel + 4095) & ~4095ULL) + ramdisk > capacity)
-            return false;
-    }
-    auto metadata = android::fs_mgr::ReadMetadata("/dev/block/by-name/super", target);
-    if (!metadata) return false;
-    for (const auto* name : {"system", "system_ext", "product", "vendor"}) {
-        bool found = false;
-        for (const auto& part : metadata->partitions) {
-            if (android::fs_mgr::GetPartitionName(part) != name + suffix) continue;
-            if (found || !part.num_extents || part.first_extent_index >= metadata->extents.size() ||
-                part.num_extents > metadata->extents.size() - part.first_extent_index) return false;
-            for (uint32_t i = 0; i < part.num_extents; ++i) {
-                const auto& extent = metadata->extents[part.first_extent_index + i];
-                if (extent.target_type != LP_TARGET_TYPE_LINEAR || !extent.num_sectors) return false;
-            }
-            found = true;
-        }
-        if (!found) return false;
-    }
-    return true;
-}
-
-bool xblPopulated(uint32_t target) {
-    if (target >= 2) return false;
-    const std::string suffix = j706f::kSuffix[target];
-    for (const auto* part : {"xbl", "xbl_config"}) {
-        const std::string path = std::string("/dev/block/by-name/") + part + suffix;
-        android::base::unique_fd fd(open(path.c_str(), O_RDONLY | O_CLOEXEC));
-        uint64_t capacity = 0;
-        uint8_t header[4096];
-        if (!fd.ok() || ioctl(fd, BLKGETSIZE64, &capacity) != 0 ||
-            capacity < sizeof(header) ||
-            TEMP_FAILURE_RETRY(read(fd, header, sizeof(header))) !=
-                ssize_t(sizeof(header)))
-            return false;
-        bool nonzero = false;
-        for (uint8_t byte : header) {
-            if (byte != 0) {
-                nonzero = true;
-                break;
-            }
-        }
-        if (!nonzero) return false;
-    }
-    return true;
+    return j706f::validSlotBootHeaders(target) && j706f::superSlotPopulated(target);
 }
 
 bool readGptDevice(const char* path, j706f::GptDiskImage& image, std::string* err) {
@@ -254,7 +196,7 @@ class BootControl final : public IBootControl {
             *err = "J706F: target slot not populated";
             return false;
         }
-        if (!xblPopulated(target)) {
+        if (!j706f::xblSlotPopulated(target)) {
             *err = "J706F: target XBL slot not populated";
             return false;
         }

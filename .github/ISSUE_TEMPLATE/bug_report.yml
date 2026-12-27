@@ -6,16 +6,15 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thank you for reporting an issue!
-        **Privacy & Safety Notice:** Never attach device serial numbers, PINs/passwords, Widevine/DRM keys, or dumps of factory partitions (`persist`, `ssd`, `keystore`, `modemst1`, `modemst2`, `fsg`, `fsc`, `devinfo`, `lenovocust`, `lenovoraw`).
-        If you found a vulnerability that bypasses partition protection or risks permanent device damage, please report it privately via the **Security** tab instead of opening a public issue.
+        Never attach device serials, credentials, DRM keys, or dumps of the 19 permanently protected partitions.
+        Report safety or security vulnerabilities privately as described in [SECURITY.md](https://github.com/DegreeCode/twrp_device_lenovo_TB-J706F/blob/next/SECURITY.md).
 
   - type: input
     id: version
     attributes:
       label: TWRP Version / Commit
-      description: Release tag, image filename, or commit SHA (e.g., `v1.0` / `3.7.1_12-J706F-v1.0`).
-      placeholder: "v1.0 (twrp-J706F-v1.0.img)"
+      description: Release tag, image filename, or commit SHA (e.g., `v1.1.1` / `3.7.1_12-J706F-v1.1.1`).
+      placeholder: "v1.1.1 (twrp-J706F-v1.1.1.img)"
     validations:
       required: true
 
@@ -59,7 +58,7 @@ body:
       label: Steps to Reproduce
       description: Exact commands or TWRP UI actions to reproduce the issue.
       placeholder: |
-        1. Boot TWRP via `fastboot boot twrp-J706F-v1.0.img`
+        1. Boot TWRP via `fastboot boot twrp-J706F-v1.1.1.img`
         2. Run ...
         3. Observe ...
     validations:

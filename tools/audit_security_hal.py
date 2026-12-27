@@ -52,6 +52,11 @@ def audit(vendor, recovery, debugfs):
         if f"service {service} /vendor/{path}" not in rc.splitlines():
             raise ValueError("unexpected service definition " + service)
         pending.append(path)
+    rc = read("etc/init/qseecomd.rc").decode()
+    if "service vendor.qseecomd /vendor/bin/qseecomd" not in rc.splitlines():
+        raise ValueError("unexpected service definition vendor.qseecomd")
+    pending.append("bin/qseecomd")
+
     files, missing = {}, set()
     with tempfile.TemporaryDirectory() as tmp:
         elf = Path(tmp) / "input"
