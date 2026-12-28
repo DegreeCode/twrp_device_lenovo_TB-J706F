@@ -1205,6 +1205,7 @@ RUN_WRAPPER, EXECUTOR = UPDATER.split("static int Execute_Update_Binary(", 1)
 
 UPDATE_HARNESS = r"""
 #include <cassert>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -1213,7 +1214,7 @@ enum { INSTALL_SUCCESS, INSTALL_ERROR };
 #define LOGERR(...) ((void)0)
 
 static std::string events;
-static bool preOk, postOk, unlockOk, relockOk, setupOk;
+static bool preOk, postOk, unlockOk, relockOk, setupOk, markOk, activateOk;
 static bool EnforceProtectedPartitionsRo() {
     const bool first = events.empty();
     events += first ? "pre " : "post ";
@@ -1221,6 +1222,16 @@ static bool EnforceProtectedPartitionsRo() {
 }
 
 namespace j706f {
+struct OtaSlotTransaction {
+    bool begin(const std::vector<std::string>&, std::string*) {
+        events += "mark ";
+        return markOk;
+    }
+    bool activateVerified(std::string*) {
+        events += "activate ";
+        return activateOk;
+    }
+};
 struct ScopedOtaSlotUnlock {
     bool unlock(const std::vector<std::string>& parts) {
         assert(parts.size() == 1 && parts.front() == "boot_b");
@@ -1250,17 +1261,24 @@ int main() {
         assert(Run_Update_Binary("test.zip", &wipe, type, {"boot_b"}) == expected);
         assert(events == trace);
     };
-    preOk = postOk = unlockOk = relockOk = setupOk = true;
+    preOk = postOk = unlockOk = relockOk = setupOk = markOk = activateOk = true;
     run(OTHER, INSTALL_ERROR, "");
     run(UPDATE_BINARY_ZIP_TYPE, INSTALL_SUCCESS, "pre setup post ");
     preOk = false;
     run(AB_OTA_ZIP_TYPE, INSTALL_ERROR, "pre ");
     preOk = true;
+    markOk = false;
+    run(AB_OTA_ZIP_TYPE, INSTALL_ERROR, "pre mark relock post ");
+    markOk = true;
     unlockOk = false;
-    run(AB_OTA_ZIP_TYPE, INSTALL_ERROR, "pre unlock relock post ");
+    run(AB_OTA_ZIP_TYPE, INSTALL_ERROR, "pre mark unlock relock post ");
     unlockOk = true;
-    const char* ota = "pre unlock setup relock post ";
-    run(AB_OTA_ZIP_TYPE, INSTALL_SUCCESS, ota);
+    const char* ota = "pre mark unlock setup relock post ";
+    const char* verified = "pre mark unlock setup relock post activate ";
+    run(AB_OTA_ZIP_TYPE, INSTALL_SUCCESS, verified);
+    activateOk = false;
+    run(AB_OTA_ZIP_TYPE, INSTALL_ERROR, verified);
+    activateOk = true;
     setupOk = false;
     run(AB_OTA_ZIP_TYPE, INSTALL_ERROR, ota);
     setupOk = true;
@@ -1321,13 +1339,17 @@ class Beta52PolicyTest(unittest.TestCase):
         execute = wrapper.index("Execute_Update_Binary(")
         relock = wrapper.index("otaGuard.relock()")
         post = wrapper.index("= EnforceProtectedPartitionsRo()", relock)
-        self.assertTrue(pre < unlock < execute < relock < post)
+        mark = wrapper.index("transaction.begin(")
+        activate = wrapper.index("transaction.activateVerified(")
+        self.assertTrue(pre < mark < unlock < execute < relock < post < activate)
 
         executor = " ".join(EXECUTOR.split())
         self.assertNotIn("pipe(pipe_fd);", executor)
         for condition in (r"pipe\(pipe_fd\) != 0", "pid < 0"):
             self.assertRegex(executor, rf"if \({condition}\) \{{[^}}]*return INSTALL_ERROR;")
-        self.assertLess(executor.index("pid < 0"), executor.index("TWFunc::Wait_For_Child"))
+        self.assertLess(executor.index("pid < 0"), executor.index("waitpid(pid"))
+
+        self.assertIn("!WIFEXITED(status) || WEXITSTATUS(status) != 0", executor)
 
         raw = patch_live_text("bool TWPartition::Raw_Read_Write(",
                               "uint64_t TWPartition::Get_Max_FileSize(")

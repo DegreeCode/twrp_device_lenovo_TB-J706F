@@ -26,6 +26,7 @@ class ReleaseFeatures:
     has_thermal: bool = False
     has_korean: bool = False
     has_v1_1_ota_and_media: bool = False
+    has_guarded_activation: bool = False
 
 
 RELEASES = {
@@ -34,6 +35,8 @@ RELEASES = {
     'v1.0.2': ReleaseFeatures(has_thermal=True, has_korean=True),
     'v1.1.0': ReleaseFeatures(has_thermal=True, has_korean=True, has_v1_1_ota_and_media=True),
     'v1.1.1': ReleaseFeatures(has_thermal=True, has_korean=True, has_v1_1_ota_and_media=True),
+    'v1.1.2': ReleaseFeatures(has_thermal=True, has_korean=True, has_v1_1_ota_and_media=True,
+                              has_guarded_activation=True),
 }
 
 
@@ -383,7 +386,19 @@ def check_ramdisk(files, version, scratch):
             rc_text, re.M), "missing Keymaster 4.1 service")
         require(b"J706F: controlled A/B payload.bin OTA allowed" in recovery,
                 "missing controlled A/B OTA policy")
+    if features.has_guarded_activation:
+        check_ota_activation(files)
     check_dependencies(files, scratch, tools, extra_paths)
+
+
+def check_ota_activation(files):
+    for path, marker in (
+            (BOOT_HAL, b'J706F: OTA mark rejected'),
+            (BOOT_HAL, b'J706F: OTA already running or lock unavailable'),
+            ('system/bin/recovery', b'J706F: verified OTA activation failed'),
+            ('system/bin/update_engine_sideload', b'J706F: refusing download without unbootable target'),
+            ('system/bin/update_engine_sideload', b'J706F: deferring activation to recovery')):
+        require(marker in files.get(path, b''), 'missing OTA guard in ' + path)
 
 
 def check(args, tmp):
@@ -415,7 +430,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=RELEASES, default='v1.1.1')
+    parser.add_argument('--version', choices=RELEASES, default='v1.1.2')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:

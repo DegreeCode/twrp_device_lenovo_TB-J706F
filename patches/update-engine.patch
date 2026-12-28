@@ -1,0 +1,71 @@
+diff --git a/aosp/sideload_main.cc b/aosp/sideload_main.cc
+index 97d5a62..bb104d8 100644
+--- a/aosp/sideload_main.cc
++++ b/aosp/sideload_main.cc
+@@ -165,7 +165,8 @@ bool ApplyUpdatePayload(const string& payload,
+       payload, payload_offset, payload_size, headers, nullptr));
+
+   loop.Run();
+-  return sideload_daemon_state.status() == UpdateStatus::UPDATED_NEED_REBOOT;
++  return sideload_daemon_state.error_code() == ErrorCode::kSuccess &&
++         sideload_daemon_state.status() == UpdateStatus::UPDATED_NEED_REBOOT;
+ }
+
+ }  // namespace
+diff --git a/download_action.cc b/download_action.cc
+index 62a8423..fa0f152 100644
+--- a/download_action.cc
++++ b/download_action.cc
+@@ -83,9 +83,15 @@ void DownloadAction::PerformAction() {
+
+   LOG(INFO) << "Marking new slot as unbootable";
+   if (!boot_control_->MarkSlotUnbootable(install_plan_.target_slot)) {
++#ifdef _UE_SIDELOAD
++    LOG(ERROR) << "J706F: refusing download without unbootable target";
++    processor_->ActionComplete(this, ErrorCode::kDownloadStateInitializationError);
++    return;
++#else
+     LOG(WARNING) << "Unable to mark new slot "
+                  << BootControlInterface::SlotName(install_plan_.target_slot)
+                  << ". Proceeding with the update anyway.";
++#endif
+   }
+
+   StartDownloading();
+diff --git a/payload_consumer/postinstall_runner_action.cc b/payload_consumer/postinstall_runner_action.cc
+index 051ccbf..dfe5725 100644
+--- a/payload_consumer/postinstall_runner_action.cc
++++ b/payload_consumer/postinstall_runner_action.cc
+@@ -71,6 +71,18 @@ void PostinstallRunnerAction::PerformAction() {
+   CHECK(HasInputObject());
+   CHECK(boot_control_);
+   install_plan_ = GetInputObject();
++  if (constants::kIsRecovery) {
++    // Never accept a skipped/empty verification as a full J706F reinstall.
++    if (install_plan_.partitions.size() != 9 || install_plan_.is_rollback ||
++        install_plan_.powerwash_required) {
++      return CompletePostinstall(ErrorCode::kFilesystemVerifierError);
++    }
++    for (const auto& part : install_plan_.partitions) {
++      if (!part.target_size || part.target_hash.size() != 32) {
++        return CompletePostinstall(ErrorCode::kFilesystemVerifierError);
++      }
++    }
++  }
+
+   auto dynamic_control = boot_control_->GetDynamicPartitionControl();
+   CHECK(dynamic_control);
+@@ -369,8 +381,11 @@ void PostinstallRunnerAction::CompletePostinstall(ErrorCode error_code) {
+   if (error_code == ErrorCode::kSuccess) {
+     if (install_plan_.switch_slot_on_reboot) {
+       if (!boot_control_->GetDynamicPartitionControl()->FinishUpdate(
+-              install_plan_.powerwash_required) ||
+-          !boot_control_->SetActiveBootSlot(install_plan_.target_slot)) {
++              install_plan_.powerwash_required)) {
++        error_code = ErrorCode::kPostinstallRunnerError;
++      } else if (constants::kIsRecovery) {
++        LOG(INFO) << "J706F: deferring activation to recovery";
++      } else if (!boot_control_->SetActiveBootSlot(install_plan_.target_slot)) {
+         error_code = ErrorCode::kPostinstallRunnerError;
+       } else {
+         // Schedules warm reset on next reboot, ignores the error.

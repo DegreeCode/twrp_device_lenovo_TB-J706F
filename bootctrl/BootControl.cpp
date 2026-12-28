@@ -3,7 +3,7 @@
 #include <errno.h>
 #include "RecoveryPolicy.h"
 #include "SlotProbe.h"
-#include "UfsSlotControl.h"
+#include "RealSlotControl.h"
 
 #include <android-base/unique_fd.h>
 #include <linux/magic.h>
@@ -54,15 +54,6 @@ bool populated(uint32_t target) {
     return j706f::validSlotBootHeaders(target) && j706f::superSlotPopulated(target);
 }
 
-bool readGptDevice(const char* path, j706f::GptDiskImage& image, std::string* err) {
-    android::base::unique_fd fd(open(path, O_RDONLY | O_CLOEXEC));
-    if (!fd.ok()) {
-        if (err) *err = std::string("J706F: cannot open ") + path;
-        return false;
-    }
-    return j706f::readGptPair(fd.get(), image, err);
-}
-
 // Publish both GPT copies together only after the staged RAM file reads back
 // byte-for-byte. Any earlier failure leaves the original file intact.
 bool publish(const j706f::LabDisk& disk) {
@@ -80,7 +71,7 @@ bool publish(const j706f::LabDisk& disk) {
 class BootControl final : public IBootControl {
   public:
     explicit BootControl(const j706f::Slots& slots, bool lab = false)
-        : slots_(slots), lab_(lab), active_(slots.active) {}
+        : slots_(slots), lab_(lab) {}
 
     Return<uint32_t> getNumberSlots() override { return 2; }
     Return<uint32_t> getCurrentSlot() override {
@@ -89,7 +80,8 @@ class BootControl final : public IBootControl {
     }
     Return<uint32_t> getActiveBootSlot() override {
         std::lock_guard<std::mutex> lock(mutex_);
-        return active_;
+        if (!refresh()) return UINT32_MAX;
+        return slots_.active;
     }
 
     Return<void> getSuffix(uint32_t slot, getSuffix_cb cb) override {
@@ -98,12 +90,12 @@ class BootControl final : public IBootControl {
     }
     Return<BoolResult> isSlotBootable(uint32_t slot) override {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (slot >= 2) return BoolResult::INVALID_SLOT;
+        if (slot >= 2 || !refresh()) return BoolResult::INVALID_SLOT;
         return (slots_.flags[slot] & j706f::kUnbootable) ? BoolResult::FALSE : BoolResult::TRUE;
     }
     Return<BoolResult> isSlotMarkedSuccessful(uint32_t slot) override {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (slot >= 2) return BoolResult::INVALID_SLOT;
+        if (slot >= 2 || !refresh()) return BoolResult::INVALID_SLOT;
         return (slots_.flags[slot] & j706f::kSuccessful) ? BoolResult::TRUE : BoolResult::FALSE;
     }
 
@@ -117,7 +109,11 @@ class BootControl final : public IBootControl {
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 std::string err;
-                result.success = switchRealSlot(target, &err);
+                j706f::RealSlotControl disk;
+                result.success = disk.load(target, &err) &&
+                    disk.activateManual(&err);
+                if (result.success)
+                    ALOGI("J706F: switched active slot to %s", j706f::kSuffix[target]);
                 if (!result.success)
                     result.errMsg = err.empty() ? "J706F slot switch rejected" : err;
             }
@@ -134,193 +130,36 @@ class BootControl final : public IBootControl {
                 populated(target) && publish(*disk);
             if (result.success) {
                 slots_ = next;
-                active_ = next.active;
             }
             else result.errMsg = "J706F lab slot transaction rejected";
         }
         cb(result);
         return Void();
     }
-    Return<void> setSlotAsUnbootable(uint32_t, setSlotAsUnbootable_cb cb) override { return deny(cb); }
+    Return<void> setSlotAsUnbootable(uint32_t target, setSlotAsUnbootable_cb cb) override {
+        if (lab_) return deny(cb);
+        CommandResult result{};
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            j706f::RealSlotControl disk;
+            std::string err;
+            result.success = disk.load(target, &err) && disk.mark(&err);
+            if (!result.success)
+                result.errMsg = err.empty() ? "J706F: OTA mark rejected" : err;
+        }
+        cb(result);
+        return Void();
+    }
 
   private:
-    bool switchRealSlot(uint32_t target, std::string* err) {
-        if (target >= 2) {
-            *err = "J706F: invalid target slot";
-            return false;
-        }
-        if (j706f::property("ro.product.vendor.device") != "J706F") {
-            *err = "J706F: unexpected vendor device";
-            return false;
-        }
-        j706f::GptDiskImage sde_orig;
-        j706f::GptDiskImage sda_orig;
-        if (!readGptDevice("/dev/block/sde", sde_orig, err) ||
-            !readGptDevice("/dev/block/sda", sda_orig, err))
-            return false;
-        j706f::Slots diskSlots{};
-        if (!j706f::inspectBootSlots(sde_orig, j706f::kSuffix[slots_.current], diskSlots, err) ||
-            !j706f::validateGptPair(sda_orig, err))
-            return false;
-
-        if (target == active_) {
-            j706f::GptDiskImage unchanged;
-            const auto sdePlan =
-                j706f::planSlotSwitch(sde_orig, target, true, unchanged, err);
-            if (sdePlan != j706f::SwitchPlanStatus::kAlreadyActive) {
-                if (sdePlan == j706f::SwitchPlanStatus::kReady || err->empty())
-                    *err = "J706F: boot GPT slot is not already active";
-                return false;
-            }
-            const auto sdaPlan =
-                j706f::planSlotSwitch(sda_orig, target, false, unchanged, err);
-            if (sdaPlan != j706f::SwitchPlanStatus::kAlreadyActive) {
-                if (sdaPlan == j706f::SwitchPlanStatus::kReady || err->empty())
-                    *err = "J706F: secondary GPT slot is not already active";
-                return false;
-            }
-            if (!populated(target)) {
-                ALOGE("J706F: target slot not populated");
-                *err = "J706F: target slot not populated";
-                return false;
-            }
-            return true;
-        }
-
-        if ((diskSlots.flags[target] & j706f::kUnbootable) != 0) {
-            *err = "J706F: target slot is unbootable";
-            return false;
-        }
-        if (!populated(target)) {
-            ALOGE("J706F: target slot not populated");
-            *err = "J706F: target slot not populated";
-            return false;
-        }
-        if (!j706f::xblSlotPopulated(target)) {
-            *err = "J706F: target XBL slot not populated";
-            return false;
-        }
-
-        j706f::GptDiskImage sde_next;
-        j706f::GptDiskImage sda_next;
-        const auto sdePlan =
-            j706f::planSlotSwitch(sde_orig, target, true, sde_next, err);
-        if (sdePlan != j706f::SwitchPlanStatus::kReady) {
-            if (err->empty() || sdePlan == j706f::SwitchPlanStatus::kAlreadyActive)
-                *err = "J706F: boot GPT switch is not ready";
-            return false;
-        }
-        const auto sdaPlan =
-            j706f::planSlotSwitch(sda_orig, target, false, sda_next, err);
-        if (sdaPlan != j706f::SwitchPlanStatus::kReady) {
-            if (err->empty() || sdaPlan == j706f::SwitchPlanStatus::kAlreadyActive)
-                *err = "J706F: secondary GPT switch is not ready";
-            return false;
-        }
-        j706f::Slots nextSlots{};
-        if (!j706f::inspectBootSlots(sde_next, j706f::kSuffix[slots_.current],
-                                     nextSlots, err))
-            return false;
-        if (nextSlots.active != target) {
-            *err = "J706F: planned boot slot state is invalid";
-            return false;
-        }
-
-        const char* xblPath = target == 0 ? "/dev/block/by-name/xbl_a"
-                                          : "/dev/block/by-name/xbl_b";
-        const std::string sgNode = j706f::findUfsScsiGenericNode(xblPath);
-        if (sgNode.empty()) {
-            *err = "J706F: target XBL UFS scsi generic node not found";
-            return false;
-        }
-
-        android::base::unique_fd sdeFd(open("/dev/block/sde", O_RDWR | O_CLOEXEC));
-        if (!sdeFd.ok()) {
-            *err = "J706F: cannot open boot LUN for write";
-            return false;
-        }
-        android::base::unique_fd sdaFd(open("/dev/block/sda", O_RDWR | O_CLOEXEC));
-        if (!sdaFd.ok()) {
-            *err = "J706F: cannot open secondary LUN for write";
-            return false;
-        }
-        android::base::unique_fd sgFd(open(sgNode.c_str(), O_RDWR | O_CLOEXEC));
-        if (!sgFd.ok()) {
-            *err = "J706F: cannot open UFS boot LUN control node";
-            return false;
-        }
-        uint8_t prevLun = 0;
-        std::string preErr;
-        if (!j706f::readUfsBootLun(sgFd.get(), prevLun, &preErr)) {
-            *err = "J706F: cannot read UFS boot LUN";
-            if (!preErr.empty()) *err += ": " + preErr;
-            return false;
-        }
-        if (prevLun != j706f::kBootLunAId && prevLun != j706f::kBootLunBId) {
-            *err = "J706F: unexpected UFS boot LUN";
-            return false;
-        }
-        std::string commitErr;
-        if (!j706f::commitGptPair(sdeFd.get(), sde_next, &commitErr)) {
-            *err = "J706F: boot GPT commit failed";
-            if (!commitErr.empty()) *err += ": " + commitErr;
-            std::string rollbackErr;
-            if (!j706f::commitGptPair(sdeFd.get(), sde_orig, &rollbackErr) &&
-                !rollbackErr.empty()) {
-                *err += "; sde rollback failed: " + rollbackErr;
-            }
-            return false;
-        }
-        commitErr.clear();
-        if (!j706f::commitGptPair(sdaFd.get(), sda_next, &commitErr)) {
-            *err = "J706F: secondary GPT commit failed";
-            if (!commitErr.empty()) *err += ": " + commitErr;
-            std::string rollbackErr;
-            if (!j706f::commitGptPair(sdaFd.get(), sda_orig, &rollbackErr) &&
-                !rollbackErr.empty()) {
-                *err += "; sda rollback failed: " + rollbackErr;
-            }
-            std::string sdeRollbackErr;
-            if (!j706f::commitGptPair(sdeFd.get(), sde_orig, &sdeRollbackErr) &&
-                !sdeRollbackErr.empty()) {
-                *err += "; sde rollback failed: " + sdeRollbackErr;
-            }
-            return false;
-        }
-        commitErr.clear();
-        const uint8_t lun = target == 0 ? j706f::kBootLunAId : j706f::kBootLunBId;
-        if (!j706f::writeUfsBootLun(sgFd.get(), lun, &commitErr)) {
-            *err = "J706F: UFS boot LUN commit failed";
-            if (!commitErr.empty()) *err += ": " + commitErr;
-            if (prevLun == j706f::kBootLunAId || prevLun == j706f::kBootLunBId) {
-                std::string lunErr;
-                if (!j706f::writeUfsBootLun(sgFd.get(), prevLun, &lunErr) &&
-                    !lunErr.empty()) {
-                    *err += "; UFS boot LUN rollback failed: " + lunErr;
-                }
-            }
-            std::string rollbackErr;
-            if (!j706f::commitGptPair(sdaFd.get(), sda_orig, &rollbackErr) &&
-                !rollbackErr.empty()) {
-                *err += "; sda rollback failed: " + rollbackErr;
-            }
-            std::string sdeRollbackErr;
-            if (!j706f::commitGptPair(sdeFd.get(), sde_orig, &sdeRollbackErr) &&
-                !sdeRollbackErr.empty()) {
-                *err += "; sde rollback failed: " + sdeRollbackErr;
-            }
-            return false;
-        }
-        slots_ = nextSlots;
-        active_ = nextSlots.active;
-        ALOGI("J706F: switched active slot to %s", j706f::kSuffix[target]);
-        return true;
+    // The recovery parent commits verified installations outside this service.
+    bool refresh() {
+        return lab_ || j706f::readRealSlots(slots_.current, slots_);
     }
 
     j706f::Slots slots_;
     const bool lab_;
     std::mutex mutex_;
-    uint32_t active_;
     template <typename Callback>
     static Return<void> deny(const Callback& cb) {
         CommandResult result{};

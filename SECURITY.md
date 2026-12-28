@@ -14,6 +14,7 @@ This unofficial TWRP 12.1 port for the **Lenovo Tab P11 Pro (`TB-J706F`)** enfor
 
 - At recovery boot, all **33 ROW partitions** are locked read-only via `BLKROSET=1` (with `BLKROGET==1` readback and distinct `st_rdev` verification).
 - **19 permanent protected partitions** (`persist`, `ssd`, `keystore`, `frp`, `fpinfo`, `lenovocust`, `lenovoraw`, `cdt`, `ddr`, `devinfo`, `dip`, `spunvm`, `limits`, `uefivarstore`, `secdata`, `modemst1`, `modemst2`, `fsg`, `fsc`) must **never** be unlocked, written, flashed, or wiped—including during ZIP installs, `adb sideload`, wipe/format operations, or A/B slot operations.
+- The public Boot Control HAL rejects manual activation of unbootable slots. Only the OTA installer can select a marked target after successful partition verification and relocking. The two GPTs and the UFS boot LUN are separate writes. Physical power loss during the switch may require manual recovery.
 - FBE decryption runs strictly **read-only** (`ro,inlinecrypt,disable_roll_forward`) with automatic key eviction on lock/cancel and fail-closed verification of `/vendor` HAL binaries (`j706f-profile`).
 
 ## Reporting a Vulnerability
@@ -53,4 +54,4 @@ This is an unofficial, community-maintained project handled on a best-effort bas
 ### Out of Scope
 - Physical-access attacks inherent to an unlocked bootloader or standard recovery `adbd` root shell (`twrp_J706F-eng`).
 - Vulnerabilities in stock Lenovo or Qualcomm proprietary firmware, bootloader (`abl`/`xbl`), or TrustZone (`qseecom`).
-- General upstream AOSP or TWRP vulnerabilities not introduced by this device tree or `patches/super-size.patch` (please report those upstream).
+- General upstream AOSP or TWRP vulnerabilities not introduced by this device tree or its recovery and update_engine patches (please report those upstream).

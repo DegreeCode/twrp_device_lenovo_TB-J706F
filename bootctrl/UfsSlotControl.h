@@ -28,6 +28,8 @@ constexpr uint32_t kGptHeaderBytes = 92;
 constexpr uint32_t kGptEntryBytes = 128;
 constexpr uint32_t kGptMaxEntries = 128;
 constexpr uint8_t kAbSlotActiveVal = 0x3F;
+constexpr uint8_t kBootLunAId = 1;
+constexpr uint8_t kBootLunBId = 2;
 
 struct GptHeaderInfo {
     std::array<uint8_t, 16> disk_guid{};
@@ -346,6 +348,7 @@ inline bool inspectBootSlots(const GptDiskImage& sde, std::string_view suffix,
 }
 
 enum class SwitchPlanStatus { kError, kAlreadyActive, kReady };
+enum class SwitchMode { kManual, kVerifiedOta };
 
 struct SlotPair {
     bool has_a = false;
@@ -373,13 +376,25 @@ inline void swapSlotPair(uint8_t* entries, uint32_t entry_size, const SlotPair& 
     old_active[54] = static_cast<uint8_t>(old_active[54] & ~kActive);
 }
 
+inline void resealGptEntries(GptDiskImage& next) {
+    const uint32_t entry_crc = static_cast<uint32_t>(crc32(
+        0, next.primary_entries.data(), static_cast<uInt>(next.primary_entries.size())));
+    storeGpt<uint32_t>(next.primary_hdr.data() + 88, entry_crc);
+    storeGpt<uint32_t>(next.backup_hdr.data() + 88, entry_crc);
+    updateGptHeaderCrc(next.primary_hdr);
+    updateGptHeaderCrc(next.backup_hdr);
+}
+
 inline SwitchPlanStatus planSlotSwitch(const GptDiskImage& current, uint32_t target,
                                        bool require_boot_entry, GptDiskImage& updated,
-                                       std::string* err = nullptr) {
+                                       std::string* err = nullptr,
+                                       SwitchMode mode = SwitchMode::kManual) {
     auto fail = [&](const char* message) {
         if (err) *err = message;
         return SwitchPlanStatus::kError;
     };
+    if (mode != SwitchMode::kManual && mode != SwitchMode::kVerifiedOta)
+        return fail("GPT: invalid switch mode");
     if (target >= 2) return fail("GPT: target slot is invalid");
     if (!validateGptPair(current, err)) return SwitchPlanStatus::kError;
 
@@ -416,8 +431,12 @@ inline SwitchPlanStatus planSlotSwitch(const GptDiskImage& current, uint32_t tar
         const size_t boot_index = target == 0 ? boot->second.a : boot->second.b;
         const uint8_t* boot_entry =
             entries + boot_index * static_cast<size_t>(current.entry_size);
-        if ((boot_entry[54] & kUnbootable) != 0)
+        if (mode == SwitchMode::kVerifiedOta) {
+            if (boot_entry[54] != kUnbootable)
+                return fail("GPT: verified OTA target is not exactly unbootable");
+        } else if ((boot_entry[54] & kUnbootable) != 0) {
             return fail("GPT: target slot is unbootable");
+        }
     }
 
     uint32_t active_slot = 2;
@@ -452,12 +471,7 @@ inline SwitchPlanStatus planSlotSwitch(const GptDiskImage& current, uint32_t tar
         is_ab[pair.b] = true;
     }
 
-    const uint32_t entry_crc = static_cast<uint32_t>(crc32(
-        0, next.primary_entries.data(), static_cast<uInt>(next.primary_entries.size())));
-    storeGpt<uint32_t>(next.primary_hdr.data() + 88, entry_crc);
-    storeGpt<uint32_t>(next.backup_hdr.data() + 88, entry_crc);
-    updateGptHeaderCrc(next.primary_hdr);
-    updateGptHeaderCrc(next.backup_hdr);
+    resealGptEntries(next);
 
     for (uint32_t i = 0; i < next.entry_count; ++i) {
         if (is_ab[i]) continue;
@@ -471,6 +485,49 @@ inline SwitchPlanStatus planSlotSwitch(const GptDiskImage& current, uint32_t tar
     if (!validateGptPair(next, err)) return SwitchPlanStatus::kError;
     updated = std::move(next);
     return SwitchPlanStatus::kReady;
+}
+
+inline bool planOtaMark(const GptDiskImage& sde, const GptDiskImage& sda,
+                        uint32_t current, uint32_t target, uint8_t lun,
+                        GptDiskImage& marked, std::string* err = nullptr) {
+    auto fail = [&](const std::string& message) {
+        if (err) *err = message;
+        return false;
+    };
+    if (current >= 2) return fail("GPT: invalid current slot");
+    if (target >= 2) return fail("GPT: invalid target slot");
+    if (target == current) return fail("GPT: target slot is not inactive");
+    if (lun != kBootLunAId && lun != kBootLunBId)
+        return fail("UFS: invalid boot LUN");
+    if (static_cast<uint32_t>(lun - 1) != current)
+        return fail("UFS: boot LUN does not match current slot");
+
+    // Reuse the manual planner's CRC, pairing and cross-entry checks.
+    GptDiskImage unchanged;
+    if (planSlotSwitch(sde, current, true, unchanged, err) != SwitchPlanStatus::kAlreadyActive ||
+        planSlotSwitch(sda, current, false, unchanged, err) != SwitchPlanStatus::kAlreadyActive)
+        return fail("GPT: active slots do not match current slot");
+    Slots slots{};
+    if (!inspectBootSlots(sde, kSuffix[current], slots, err)) return false;
+    if (!(slots.flags[current] & kSuccessful))
+        return fail("GPT: source slot is not successful and bootable");
+
+    // Until activation only this byte changes. Discard stale success, priority
+    // and retry bits for the old contents of the inactive boot partition.
+    GptDiskImage next = sde;
+    for (size_t at = 0; at < next.primary_entries.size(); at += next.entry_size) {
+        const auto* entry = next.primary_entries.data() + at;
+        if (!gptEntryUsed(entry) || gptEntryName(entry) != (target ? u"boot_b" : u"boot_a"))
+            continue;
+        next.primary_entries[at + 54] = kUnbootable;
+        next.backup_entries[at + 54] = kUnbootable;
+        break;
+    }
+    resealGptEntries(next);
+    if (!inspectBootSlots(next, kSuffix[current], slots, err) ||
+        slots.flags[target] != kUnbootable) return false;
+    marked = std::move(next);
+    return true;
 }
 
 inline bool commitGptPair(int fd, const GptDiskImage& expected, std::string* err = nullptr) {
@@ -519,8 +576,6 @@ constexpr unsigned long kUfsIoctlQuery = 0x5388UL;
 constexpr uint32_t kUpiuQueryOpcodeReadAttr = 0x03;
 constexpr uint32_t kUpiuQueryOpcodeWriteAttr = 0x04;
 constexpr uint8_t kQueryAttrIdnBootLuEn = 0x00;
-constexpr uint8_t kBootLunAId = 1;
-constexpr uint8_t kBootLunBId = 2;
 
 struct UfsQueryData {
     uint32_t opcode;
@@ -609,6 +664,93 @@ inline bool writeUfsBootLun(int sg_fd, uint8_t target_lun, std::string* err = nu
     if (actual != target_lun) {
         if (err) *err = "UFS: boot LUN readback mismatch";
         return false;
+    }
+    return true;
+}
+
+inline bool sameGpt(const GptDiskImage& a, const GptDiskImage& b) {
+    return a.disk_sectors == b.disk_sectors &&
+           a.primary_hdr == b.primary_hdr && a.backup_hdr == b.backup_hdr &&
+           a.primary_entries == b.primary_entries && a.backup_entries == b.backup_entries;
+}
+
+inline bool commitSlotSwitch(int sdeFd, int sdaFd, int sgFd,
+                             const GptDiskImage& oldSde, const GptDiskImage& oldSda,
+                             const GptDiskImage& newSde, const GptDiskImage& newSda,
+                             uint8_t oldLun, uint8_t newLun, std::string* err = nullptr) {
+    auto fail = [&](const std::string& message) {
+        if (err) *err = message;
+        return false;
+    };
+    if (sdeFd < 0 || sdaFd < 0 || sgFd < 0)
+        return fail("GPT: invalid descriptor");
+    if (oldLun != kBootLunAId && oldLun != kBootLunBId)
+        return fail("UFS: invalid original boot LUN");
+    if (newLun != kBootLunAId && newLun != kBootLunBId)
+        return fail("UFS: invalid target boot LUN");
+    if (!validateGptPair(oldSde, err) || !validateGptPair(oldSda, err) ||
+        !validateGptPair(newSde, err) || !validateGptPair(newSda, err))
+        return false;
+
+    uint8_t currentLun = 0;
+    std::string readErr;
+    if (!readUfsBootLun(sgFd, currentLun, &readErr)) {
+        std::string message = "UFS: cannot read boot LUN before commit";
+        if (!readErr.empty()) message += ": " + readErr;
+        return fail(message);
+    }
+    if (currentLun != oldLun)
+        return fail("UFS: boot LUN does not match original");
+
+    const bool updateSda = !sameGpt(oldSda, newSda);
+    const bool updateLun = oldLun != newLun;
+
+    std::string commitErr;
+    if (!commitGptPair(sdeFd, newSde, &commitErr)) {
+        std::string message = "sde GPT commit failed";
+        if (!commitErr.empty()) message += ": " + commitErr;
+        std::string rollbackErr;
+        if (!commitGptPair(sdeFd, oldSde, &rollbackErr) && !rollbackErr.empty())
+            message += "; sde rollback failed: " + rollbackErr;
+        return fail(message);
+    }
+    if (updateSda) {
+        commitErr.clear();
+        if (!commitGptPair(sdaFd, newSda, &commitErr)) {
+            std::string message = "sda GPT commit failed";
+            if (!commitErr.empty()) message += ": " + commitErr;
+            std::string rollbackErr;
+            if (!commitGptPair(sdaFd, oldSda, &rollbackErr) &&
+                !rollbackErr.empty())
+                message += "; sda rollback failed: " + rollbackErr;
+            std::string sdeRollbackErr;
+            if (!commitGptPair(sdeFd, oldSde, &sdeRollbackErr) &&
+                !sdeRollbackErr.empty())
+                message += "; sde rollback failed: " + sdeRollbackErr;
+            return fail(message);
+        }
+    }
+    if (updateLun) {
+        commitErr.clear();
+        if (!writeUfsBootLun(sgFd, newLun, &commitErr)) {
+            std::string message = "UFS boot LUN commit failed";
+            if (!commitErr.empty()) message += ": " + commitErr;
+            std::string lunRollbackErr;
+            if (!writeUfsBootLun(sgFd, oldLun, &lunRollbackErr) &&
+                !lunRollbackErr.empty())
+                message += "; UFS boot LUN rollback failed: " + lunRollbackErr;
+            if (updateSda) {
+                std::string sdaRollbackErr;
+                if (!commitGptPair(sdaFd, oldSda, &sdaRollbackErr) &&
+                    !sdaRollbackErr.empty())
+                    message += "; sda rollback failed: " + sdaRollbackErr;
+            }
+            std::string sdeRollbackErr;
+            if (!commitGptPair(sdeFd, oldSde, &sdeRollbackErr) &&
+                !sdeRollbackErr.empty())
+                message += "; sde rollback failed: " + sdeRollbackErr;
+            return fail(message);
+        }
     }
     return true;
 }

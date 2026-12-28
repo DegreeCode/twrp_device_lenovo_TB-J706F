@@ -291,6 +291,28 @@ static void writeRawImage(const std::string& path, const GptDiskImage& img) {
     assert(close(fd) == 0);
 }
 
+static void writeStagedImage(const std::string& path, const GptDiskImage& oldImg,
+                             const GptDiskImage& newImg, int stage) {
+    assert(stage >= 1 && stage <= 4);
+    const int fd = open(path.c_str(), O_CREAT | O_RDWR | O_TRUNC, 0600);
+    assert(fd >= 0);
+    assert(ftruncate(fd, static_cast<off_t>(oldImg.disk_sectors * kSector)) == 0);
+    const GptDiskImage& backupEntries = stage >= 1 ? newImg : oldImg;
+    const GptDiskImage& backupHeader = stage >= 2 ? newImg : oldImg;
+    const GptDiskImage& primaryEntries = stage >= 3 ? newImg : oldImg;
+    const GptDiskImage& primaryHeader = stage >= 4 ? newImg : oldImg;
+    assert(writeAt(fd, primaryHeader.primary_hdr.data(), kSector, kSector));
+    assert(writeAt(fd, backupHeader.backup_hdr.data(), kSector,
+                   oldImg.alt_lba * kSector));
+    assert(writeAt(fd, primaryEntries.primary_entries.data(),
+                   primaryEntries.primary_entries.size(),
+                   oldImg.ent_lba_primary * kSector));
+    assert(writeAt(fd, backupEntries.backup_entries.data(),
+                   backupEntries.backup_entries.size(),
+                   oldImg.ent_lba_backup * kSector));
+    assert(close(fd) == 0);
+}
+
 static GptDiskImage readDiskImage(const std::string& path) {
     const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
     assert(fd >= 0);
@@ -416,6 +438,42 @@ static void checkSwitched(const GptDiskImage& orig, const GptDiskImage& next,
                            orig.primary_entries.data() + at, 128) == 0);
         assert(std::memcmp(next.backup_entries.data() + at,
                            orig.backup_entries.data() + at, 128) == 0);
+    }
+}
+
+static void checkOtaMarked(const GptDiskImage& orig, const GptDiskImage& next,
+                           const std::string& targetName) {
+    const size_t target = findEntry(orig, targetName);
+    assert(j706f::validateGptPair(next));
+    assert(next.primary_entries == next.backup_entries);
+    checkHeaderCrc(next.primary_hdr);
+    checkHeaderCrc(next.backup_hdr);
+    checkEntryCrc(next);
+    assert(next.disk_sectors == orig.disk_sectors);
+    assert(next.alt_lba == orig.alt_lba);
+    assert(next.ent_lba_primary == orig.ent_lba_primary);
+    assert(next.ent_lba_backup == orig.ent_lba_backup);
+    assert(next.entry_count == orig.entry_count);
+    assert(next.entry_size == orig.entry_size);
+    for (uint32_t i = 0; i < next.entry_count; ++i) {
+        const size_t at = size_t(i) * 128;
+        if (i == target) {
+            assert(next.primary_entries[at + 54] == j706f::kUnbootable);
+            assert(next.backup_entries[at + 54] == j706f::kUnbootable);
+            assert(std::memcmp(next.primary_entries.data() + at,
+                               orig.primary_entries.data() + at, 54) == 0);
+            assert(std::memcmp(next.primary_entries.data() + at + 55,
+                               orig.primary_entries.data() + at + 55, 73) == 0);
+            assert(std::memcmp(next.backup_entries.data() + at,
+                               orig.backup_entries.data() + at, 54) == 0);
+            assert(std::memcmp(next.backup_entries.data() + at + 55,
+                               orig.backup_entries.data() + at + 55, 73) == 0);
+        } else {
+            assert(std::memcmp(next.primary_entries.data() + at,
+                               orig.primary_entries.data() + at, 128) == 0);
+            assert(std::memcmp(next.backup_entries.data() + at,
+                               orig.backup_entries.data() + at, 128) == 0);
+        }
     }
 }
 
@@ -671,6 +729,320 @@ int main(int argc, char** argv) {
     fakeMode = FakeMode::kNormal;
     assert(j706f::findUfsScsiGenericNode("").empty());
     assert(j706f::findUfsScsiGenericNode(nullptr).empty());
+
+    // OTA mark: both directions, exact boot flag byte, idempotence, no sda change.
+    {
+        const size_t boot_b = findEntry(sdeBase, "boot_b");
+        GptDiskImage dirty = sdeBase;
+        dirty.primary_entries[boot_b * 128 + 54] = 0x7B;
+        resealEntries(dirty);
+        const GptDiskImage sdaBefore = sdaBase;
+        GptDiskImage marked;
+        err.clear();
+        assert(j706f::planOtaMark(dirty, sdaBase, 0, 1, j706f::kBootLunAId,
+                                  marked, &err));
+        checkOtaMarked(dirty, marked, "boot_b");
+        GptDiskImage again;
+        assert(j706f::planOtaMark(marked, sdaBase, 0, 1, j706f::kBootLunAId,
+                                  again, &err));
+        assert(sameImage(again, marked));
+        assert(sameImage(sdaBase, sdaBefore));
+
+        GptDiskImage sdeActiveB;
+        GptDiskImage sdaActiveB;
+        assert(j706f::planSlotSwitch(sdeBase, 1, true, sdeActiveB, &err) ==
+               j706f::SwitchPlanStatus::kReady);
+        const size_t active_boot_b = findEntry(sdeActiveB, "boot_b");
+        sdeActiveB.primary_entries[active_boot_b * 128 + 54] |= j706f::kSuccessful;
+        resealEntries(sdeActiveB);
+        assert(j706f::planSlotSwitch(sdaBase, 1, false, sdaActiveB, &err) ==
+               j706f::SwitchPlanStatus::kReady);
+        GptDiskImage markedBack;
+        err.clear();
+        assert(j706f::planOtaMark(sdeActiveB, sdaActiveB, 1, 0,
+                                  j706f::kBootLunBId, markedBack, &err));
+        checkOtaMarked(sdeActiveB, markedBack, "boot_a");
+        GptDiskImage markedBackAgain;
+        assert(j706f::planOtaMark(markedBack, sdaActiveB, 1, 0,
+                                  j706f::kBootLunBId, markedBackAgain, &err));
+        assert(sameImage(markedBackAgain, markedBack));
+    }
+
+    // OTA mark validation failures.
+    {
+        GptDiskImage out = sdeBase;
+        const size_t boot_a = findEntry(sdeBase, "boot_a");
+        GptDiskImage sdaActiveB;
+        assert(j706f::planSlotSwitch(sdaBase, 1, false, sdaActiveB, &err) ==
+               j706f::SwitchPlanStatus::kReady);
+        err.clear();
+        assert(!j706f::planOtaMark(sdeBase, sdaBase, 2, 1, 1, out, &err));
+        assert(sameImage(out, sdeBase));
+        assert(!j706f::planOtaMark(sdeBase, sdaBase, 0, 2, 1, out, &err));
+        assert(!j706f::planOtaMark(sdeBase, sdaBase, 0, 0, 1, out, &err));
+        assert(!j706f::planOtaMark(sdeBase, sdaBase, 0, 1, 2, out, &err));
+        assert(!j706f::planOtaMark(sdeBase, sdaBase, 0, 1, 0, out, &err));
+        assert(!j706f::planOtaMark(sdeBase, sdaBase, 0, 1, 3, out, &err));
+        assert(!j706f::planOtaMark(sdeBase, sdaActiveB, 0, 1, 1, out, &err));
+
+        GptDiskImage badSda = sdaBase;
+        badSda.primary_hdr[16] ^= 1;
+        assert(!j706f::planOtaMark(sdeBase, badSda, 0, 1, 1, out, &err));
+
+        GptDiskImage bad = sdeBase;
+        bad.primary_entries[0] ^= 1;
+        assert(!j706f::planOtaMark(bad, sdaBase, 0, 1, 1, out, &err));
+
+        bad = sdeBase;
+        const size_t tza = findEntry(bad, "tz_a");
+        const size_t tzb = findEntry(bad, "tz_b");
+        bad.primary_entries[tza * 128 + 54] &=
+            static_cast<uint8_t>(~j706f::kActive);
+        bad.primary_entries[tzb * 128 + 54] |= j706f::kActive;
+        resealEntries(bad);
+        assert(j706f::validateGptPair(bad));
+        assert(!j706f::planOtaMark(bad, sdaBase, 0, 1, 1, out, &err));
+
+        bad = sdeBase;
+        bad.primary_entries[boot_a * 128 + 54] &=
+            static_cast<uint8_t>(~j706f::kSuccessful);
+        resealEntries(bad);
+        assert(!j706f::planOtaMark(bad, sdaBase, 0, 1, 1, out, &err));
+
+        bad = sdeBase;
+        bad.primary_entries[boot_a * 128 + 54] |= j706f::kUnbootable;
+        resealEntries(bad);
+        assert(!j706f::planOtaMark(bad, sdaBase, 0, 1, 1, out, &err));
+    }
+
+    // planSlotSwitch kVerifiedOta versus kManual and non-boot sda behavior.
+    {
+        GptDiskImage marked;
+        assert(j706f::planOtaMark(sdeBase, sdaBase, 0, 1, 1, marked, &err));
+        GptDiskImage out = sdeBase;
+        err.clear();
+        assert(j706f::planSlotSwitch(marked, 1, true, out, &err) ==
+               j706f::SwitchPlanStatus::kError);
+        assert(!err.empty());
+        assert(sameImage(out, sdeBase));
+        out = sdeBase;
+        assert(j706f::planSlotSwitch(marked, 1, true, out, &err,
+                                     j706f::SwitchMode::kManual) ==
+               j706f::SwitchPlanStatus::kError);
+        assert(sameImage(out, sdeBase));
+
+        GptDiskImage switched;
+        err.clear();
+        assert(j706f::planSlotSwitch(marked, 1, true, switched, &err,
+                                     j706f::SwitchMode::kVerifiedOta) ==
+               j706f::SwitchPlanStatus::kReady);
+        checkSwitched(marked, switched, kSdePairs, 0, 1);
+        assert(j706f::inspectBootSlots(switched, "_a", slots, &err));
+        assert(slots.active == 1);
+
+        const size_t ib = findEntry(marked, "boot_b");
+        GptDiskImage bad = marked;
+        bad.primary_entries[ib * 128 + 54] =
+            static_cast<uint8_t>(j706f::kUnbootable | j706f::kSuccessful);
+        resealEntries(bad);
+        assert(j706f::planSlotSwitch(bad, 1, true, out, &err,
+                                     j706f::SwitchMode::kVerifiedOta) ==
+               j706f::SwitchPlanStatus::kError);
+        bad = marked;
+        bad.primary_entries[ib * 128 + 54] =
+            static_cast<uint8_t>(j706f::kUnbootable | 0x01u);
+        resealEntries(bad);
+        assert(j706f::planSlotSwitch(bad, 1, true, out, &err,
+                                     j706f::SwitchMode::kVerifiedOta) ==
+               j706f::SwitchPlanStatus::kError);
+        assert(j706f::planSlotSwitch(sdeBase, 1, true, out, &err,
+                                     j706f::SwitchMode::kVerifiedOta) ==
+               j706f::SwitchPlanStatus::kError);
+
+        GptDiskImage sdaVerified;
+        GptDiskImage sdaManual;
+        assert(j706f::planSlotSwitch(sdaBase, 1, false, sdaVerified, &err,
+                                     j706f::SwitchMode::kVerifiedOta) ==
+               j706f::SwitchPlanStatus::kReady);
+        assert(j706f::planSlotSwitch(sdaBase, 1, false, sdaManual, &err) ==
+               j706f::SwitchPlanStatus::kReady);
+        assert(sameImage(sdaVerified, sdaManual));
+
+        GptDiskImage sdeB;
+        assert(j706f::planSlotSwitch(sdeBase, 1, true, sdeB, &err) ==
+               j706f::SwitchPlanStatus::kReady);
+        const size_t activeB = findEntry(sdeB, "boot_b");
+        sdeB.primary_entries[activeB * 128 + 54] |= j706f::kSuccessful;
+        resealEntries(sdeB);
+        GptDiskImage sdaB;
+        assert(j706f::planSlotSwitch(sdaBase, 1, false, sdaB, &err) ==
+               j706f::SwitchPlanStatus::kReady);
+        GptDiskImage markedA;
+        assert(j706f::planOtaMark(sdeB, sdaB, 1, 0, j706f::kBootLunBId,
+                                  markedA, &err));
+        GptDiskImage back;
+        assert(j706f::planSlotSwitch(markedA, 0, true, back, &err,
+                                     j706f::SwitchMode::kVerifiedOta) ==
+               j706f::SwitchPlanStatus::kReady);
+        checkSwitched(markedA, back, kSdePairs, 1, 0);
+    }
+
+    // commitSlotSwitch: LUN pre-read, full commit, returned-error rollback.
+    {
+        const GptDiskImage oldSde = makeSde();
+        const GptDiskImage oldSda = makeSda();
+        GptDiskImage newSde;
+        GptDiskImage newSda;
+        assert(j706f::planSlotSwitch(oldSde, 1, true, newSde, &err) ==
+               j706f::SwitchPlanStatus::kReady);
+        assert(j706f::planSlotSwitch(oldSda, 1, false, newSda, &err) ==
+               j706f::SwitchPlanStatus::kReady);
+        writeRawImage(sdePath, oldSde);
+        writeRawImage(sdaPath, oldSda);
+        const int sdeFd = open(sdePath.c_str(), O_RDWR | O_CLOEXEC);
+        const int sdaFd = open(sdaPath.c_str(), O_RDWR | O_CLOEXEC);
+        assert(sdeFd >= 0 && sdaFd >= 0);
+
+        fakeMode = FakeMode::kNormal;
+        fakeLun = 1;
+        fakeReadCalls = 0;
+        fakeWriteCalls = 0;
+        err.clear();
+        assert(j706f::commitSlotSwitch(sdeFd, sdaFd, 77, oldSde, oldSda,
+                                       newSde, newSda, 1, 2, &err));
+        assert(fakeLun == 2 && fakeWriteCalls == 1 && fakeReadCalls >= 2);
+        assert(sameImage(readDiskImage(sdePath), newSde));
+        assert(sameImage(readDiskImage(sdaPath), newSda));
+
+        writeRawImage(sdePath, oldSde);
+        writeRawImage(sdaPath, oldSda);
+        fakeMode = FakeMode::kNormal;
+        fakeLun = 2;
+        fakeReadCalls = 0;
+        fakeWriteCalls = 0;
+        err.clear();
+        assert(!j706f::commitSlotSwitch(sdeFd, sdaFd, 77, oldSde, oldSda,
+                                        newSde, newSda, 1, 2, &err));
+        assert(fakeWriteCalls == 0);
+        assert(sameImage(readDiskImage(sdePath), oldSde));
+        assert(sameImage(readDiskImage(sdaPath), oldSda));
+
+        fakeMode = FakeMode::kFailRead;
+        err.clear();
+        assert(!j706f::commitSlotSwitch(sdeFd, sdaFd, 77, oldSde, oldSda,
+                                        newSde, newSda, 1, 2, &err));
+        assert(fakeWriteCalls == 0);
+
+        writeRawImage(sdePath, oldSde);
+        writeRawImage(sdaPath, oldSda);
+        const int roSdeFd = open(sdePath.c_str(), O_RDONLY | O_CLOEXEC);
+        assert(roSdeFd >= 0);
+        fakeMode = FakeMode::kNormal;
+        fakeLun = 1;
+        fakeWriteCalls = 0;
+        err.clear();
+        assert(!j706f::commitSlotSwitch(roSdeFd, sdaFd, 77, oldSde, oldSda,
+                                        newSde, newSda, 1, 2, &err));
+        assert(err.find("sde GPT commit failed") != std::string::npos);
+        assert(err.find("sde rollback failed") != std::string::npos);
+        assert(fakeWriteCalls == 0);
+        assert(sameImage(readDiskImage(sdaPath), oldSda));
+        assert(close(roSdeFd) == 0);
+
+        writeRawImage(sdePath, oldSde);
+        writeRawImage(sdaPath, oldSda);
+        const int roSdaFd = open(sdaPath.c_str(), O_RDONLY | O_CLOEXEC);
+        assert(roSdaFd >= 0);
+        fakeMode = FakeMode::kNormal;
+        fakeLun = 1;
+        fakeWriteCalls = 0;
+        err.clear();
+        assert(!j706f::commitSlotSwitch(sdeFd, roSdaFd, 77, oldSde, oldSda,
+                                        newSde, newSda, 1, 2, &err));
+        assert(err.find("sda GPT commit failed") != std::string::npos);
+        assert(err.find("sda rollback failed") != std::string::npos);
+        assert(fakeWriteCalls == 0);
+        assert(sameImage(readDiskImage(sdePath), oldSde));
+        assert(sameImage(readDiskImage(sdaPath), oldSda));
+        assert(close(roSdaFd) == 0);
+
+        writeRawImage(sdePath, oldSde);
+        writeRawImage(sdaPath, oldSda);
+        fakeMode = FakeMode::kFailWrite;
+        fakeLun = 1;
+        fakeReadCalls = 0;
+        fakeWriteCalls = 0;
+        err.clear();
+        assert(!j706f::commitSlotSwitch(sdeFd, sdaFd, 77, oldSde, oldSda,
+                                        newSde, newSda, 1, 2, &err));
+        assert(err.find("UFS boot LUN commit failed") != std::string::npos);
+        assert(err.find("UFS boot LUN rollback failed") != std::string::npos);
+        assert(sameImage(readDiskImage(sdePath), oldSde));
+        assert(sameImage(readDiskImage(sdaPath), oldSda));
+        assert(fakeLun == 1 && fakeWriteCalls >= 2);
+
+        writeRawImage(sdePath, oldSde);
+        writeRawImage(sdaPath, oldSda);
+        fakeMode = FakeMode::kIgnoreWrite;
+        fakeLun = 1;
+        err.clear();
+        assert(!j706f::commitSlotSwitch(sdeFd, sdaFd, 77, oldSde, oldSda,
+                                        newSde, newSda, 1, 2, &err));
+        assert(err.find("UFS boot LUN commit failed") != std::string::npos);
+        assert(err.find("rollback failed") == std::string::npos);
+        assert(sameImage(readDiskImage(sdePath), oldSde));
+        assert(sameImage(readDiskImage(sdaPath), oldSda));
+        assert(fakeLun == 1);
+
+        GptDiskImage markedSde;
+        assert(j706f::planOtaMark(oldSde, oldSda, 0, 1, 1, markedSde, &err));
+        writeRawImage(sdePath, oldSde);
+        writeRawImage(sdaPath, oldSda);
+        const int roSdaMarkFd = open(sdaPath.c_str(), O_RDONLY | O_CLOEXEC);
+        assert(roSdaMarkFd >= 0);
+        fakeMode = FakeMode::kNormal;
+        fakeLun = 1;
+        fakeReadCalls = 0;
+        fakeWriteCalls = 0;
+        err.clear();
+        assert(j706f::commitSlotSwitch(sdeFd, roSdaMarkFd, 77, oldSde, oldSda,
+                                       markedSde, oldSda, 1, 1, &err));
+        assert(fakeWriteCalls == 0 && fakeReadCalls == 1);
+        assert(sameImage(readDiskImage(sdePath), markedSde));
+        assert(sameImage(readDiskImage(sdaPath), oldSda));
+        assert(close(roSdaMarkFd) == 0);
+        assert(close(sdeFd) == 0);
+        assert(close(sdaFd) == 0);
+    }
+
+    // Partial GPT power-cut snapshots must fail validation and planner entry.
+    {
+        const GptDiskImage oldSde = makeSde();
+        const GptDiskImage oldSda = makeSda();
+        GptDiskImage markedSde;
+        assert(j706f::planOtaMark(oldSde, oldSda, 0, 1, 1, markedSde, &err));
+        const std::string stagedPath = base + "/staged.img";
+        for (int stage = 1; stage <= 4; ++stage) {
+            writeStagedImage(stagedPath, oldSde, markedSde, stage);
+            const int fd = open(stagedPath.c_str(), O_RDONLY | O_CLOEXEC);
+            assert(fd >= 0);
+            GptDiskImage image;
+            std::string stageErr;
+            assert(j706f::readGptPair(fd, image, &stageErr));
+            const bool valid = j706f::validateGptPair(image, &stageErr);
+            assert(valid == (stage == 4));
+            if (!valid) {
+                GptDiskImage out;
+                assert(!j706f::planOtaMark(image, oldSda, 0, 1, 1, out, &stageErr));
+                assert(j706f::planSlotSwitch(image, 1, true, out, &stageErr) ==
+                       j706f::SwitchPlanStatus::kError);
+            } else {
+                assert(sameImage(image, markedSde));
+            }
+            assert(close(fd) == 0);
+        }
+    }
+
     return 0;
 }
 """
