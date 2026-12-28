@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 import xml.etree.ElementTree as ET
 
-from test_helpers import ROOT, compile_cpp
+from test_helpers import ROOT, compile_cpp, patch_live_text
 
 with mock.patch.object(sys, "path", [str(ROOT), *sys.path]):
     import verify_source
@@ -25,7 +25,7 @@ VIRT = ROOT / "tests/virt"
 class ReleaseWiringTest(unittest.TestCase):
     def test_build_configuration(self):
         board = (ROOT / "BoardConfig.mk").read_text()
-        self.assertRegex(board, r"(?m)^TW_DEVICE_VERSION\s*:=\s*J706F-v1\.1\.5$")
+        self.assertRegex(board, r"(?m)^TW_DEVICE_VERSION\s*:=\s*J706F-v1\.1\.6$")
         self.assertRegex(board, r"(?m)^TW_EXTRA_LANGUAGES\s*:=\s*true$")
 
         product = (ROOT / "twrp_J706F.mk").read_text().replace("\\\n", " ")
@@ -35,6 +35,7 @@ class ReleaseWiringTest(unittest.TestCase):
             return {item for value in values for item in value.split("#")[0].split()}
 
         tools = {
+            "j706f-boot-hal": "BootControl.cpp",
             "j706f-bootctl": "BootCtlTool.cpp", "j706f-profile": "ProfileTool.cpp",
             "j706f-wipe": "WipeTool.cpp", "j706f-fbe": "FbeStatus.cpp",
             "j706f-stage": "StageMedia.cpp", "j706f-decrypt": "DecryptData.cpp",
@@ -57,8 +58,54 @@ class ReleaseWiringTest(unittest.TestCase):
                 self.assertLessEqual({"-Wall", "-Wextra", "-Werror", "-std=c++17"},
                                      set(module["LOCAL_CPPFLAGS"].split()))
 
+    def test_boot_hal_service_and_legacy_verification(self):
+        name = 'system/etc/init/android.hardware.boot@1.2-service.rc'
+        manifest = 'vendor/etc/vintf/manifest/android.hardware.boot@1.2.xml'
+        rc = patch_live_text('+service boot-hal-1-2 ', 'diff --git a/etc/init.rc').encode()
+        elf = (b'\x7fELF\x02' + bytes(13) + b'\xb7\0ro.boot.slot_suffix\0/dev/block/sde')
+        files = {verify_source.BOOT_HAL: elf, name: rc,
+                 manifest: b'<transport>hwbinder</transport><fqname>@1.2::IBootControl/default</fqname>'}
+        symbols = 'UND android::hardware::LazyServiceRegistrar::registerService(...)'
+        with mock.patch.object(subprocess, 'check_output', return_value=symbols) as readelf:
+            verify_source.check_boot_control(files, mock.Mock())
+            for change in (
+                    {name: rc.replace(b'oneshot', b'')},
+                    {name: rc.replace(b'disabled', b'')},
+                    {name: rc.replace(b'/system/lib64', b'/vendor/lib64:/system/lib64')},
+                    {name: rc.replace(b'@1.1', b'@1.2')},
+                    {manifest: b''},
+                    {'system/bin/android.hardware.boot@1.2-service': elf},
+                    {'system/etc/init/duplicate.rc': rc},
+                    {verify_source.LEGACY_BOOT_HAL: elf}):
+                with self.subTest(path=next(iter(change))), self.assertRaises(ValueError):
+                    verify_source.check_boot_control({**files, **change}, mock.Mock())
+            readelf.return_value = 'FUNC GLOBAL DEFAULT 7 HIDL_FETCH_IBootControl'
+            with self.assertRaises(ValueError):
+                verify_source.check_boot_control(files, mock.Mock())
+            verify_source.check_boot_control({verify_source.LEGACY_BOOT_HAL: elf, name: rc},
+                                             mock.Mock(), verify_source.LEGACY_BOOT_HAL)
+
+    def test_boot_hal_transitive_libraries_must_be_in_recovery_system(self):
+        files = {'system/bin/' + n: b'\x7fELF' for n in ('init', 'adbd', 'recovery', 'linker64')}
+        files.update({verify_source.BOOT_HAL: b'\x7fELFservice',
+                      'system/lib64/libfirst.so': b'\x7fELFfirst',
+                      'vendor/lib64/libsecond.so': b'\x7fELFsecond'})
+        with tempfile.TemporaryDirectory() as tmp:
+            scratch = Path(tmp) / 'elf'
+
+            def readelf(*args, **kwargs):
+                return {b'\x7fELFservice': '(NEEDED) [libfirst.so]',
+                        b'\x7fELFfirst': '(NEEDED) [libsecond.so]'}.get(scratch.read_bytes(), '')
+
+            with mock.patch.object(subprocess, 'check_output', side_effect=readelf):
+                roots = (verify_source.BOOT_HAL, 'system/lib64/libfirst.so')
+                with self.assertRaisesRegex(ValueError, 'missing libsecond.so'):
+                    verify_source.check_dependencies(files, scratch, extra_paths=roots)
+                files['system/lib64/libsecond.so'] = b'\x7fELFsecond'
+                verify_source.check_dependencies(files, scratch, extra_paths=roots)
+
     def test_verifier_releases_and_default(self):
-        versions = {"v1.0", "v1.0.1", "v1.0.2", "v1.1.0", "v1.1.1", "v1.1.2", "v1.1.3", "v1.1.4", "v1.1.5"}
+        versions = {"v1.0", "v1.0.1", "v1.0.2", "v1.1.0", "v1.1.1", "v1.1.2", "v1.1.3", "v1.1.4", "v1.1.5", "v1.1.6"}
         self.assertEqual(set(verify_source.RELEASES), versions)
         # Capture the configured CLI before it starts reading recovery images.
         with mock.patch.object(argparse.ArgumentParser, "parse_args", autospec=True,
@@ -67,13 +114,13 @@ class ReleaseWiringTest(unittest.TestCase):
                 runpy.run_path(str(ROOT / "verify_source.py"), run_name="__main__")
         parser = parse.call_args.args[0]
         required = ["--stock", "stock", "--image", "image", "--tools", "tools"]
-        self.assertEqual(parser.parse_args(required).version, "v1.1.5")
+        self.assertEqual(parser.parse_args(required).version, "v1.1.6")
         for version in versions:
             with self.subTest(version=version):
                 args = parser.parse_args([*required, "--version", version])
                 self.assertEqual(args.version, version)
                 self.assertEqual(verify_source.RELEASES[version].has_v1_1_ota_and_media,
-                                 version in ("v1.1.0", "v1.1.1", "v1.1.2", "v1.1.3", "v1.1.4", "v1.1.5"))
+                                 version in ("v1.1.0", "v1.1.1", "v1.1.2", "v1.1.3", "v1.1.4", "v1.1.5", "v1.1.6"))
 
     def test_removable_partition_map(self):
         fstab = (ROOT / "recovery/recovery.fstab").read_text()
@@ -247,60 +294,84 @@ class ReleaseWiringTest(unittest.TestCase):
         # PATH has no real mount, umount, Android service or decrypt command.
         script = script.replace("/proc/mounts", "mounts").replace("/tmp/j706f-", "./j706f-")
         commands = {
-            "getprop": 'echo _a',
-            "sh": 'test "$*" = "/system/etc/j706f-security.sh stop"',
+            "id": "echo 0",
+            "stat": "echo tmpfs",
+            "getprop": 'case "$1" in ro.boot.slot_suffix) echo _a;; init.svc.recovery) echo running;; esac',
+            "twrp": """
+                test "$1" = j706f-stop-mtp
+                echo stop-mtp >>calls
+                if [ "$FAIL" = mtp ]; then echo busy; exit 0; fi
+                rmdir j706f-mtp-active
+                echo J706F_MTP_STOPPED
+            """,
+            "sh": """
+                test "$*" = "/system/etc/j706f-security.sh stop"
+                echo stop-hal >>calls
+                test "$FAIL" != hal
+            """,
             "umount": """
-                echo "umount $1" >> calls
-                if [ "$1" = /sdcard ] && [ "$FAIL" = sdcard ]; then exit 1; fi
-                awk -v m="$1" '$2 != m' mounts > remaining
+                echo "umount $1" >>calls
+                if [ "$1" = "/$FAIL" ]; then exit 1; fi
+                awk -v m="$1" '$2 != m' mounts >remaining
                 mv remaining mounts
             """,
+            "j706f-fbe": """
+                test "$1" = --unmount-vendor
+                test "$FAIL" != vendor
+                umount /vendor
+            """,
             "j706f-decrypt": """
-                echo "$*" >> calls
-                test "$1" = --evict && test "$FAIL" != evict
+                test "$#" = 1 && test "$1" = --evict-stdin
+                read -r ref
+                test "$ref" = abcdef
+                echo evict >>calls
+                test "$FAIL" != evict
             """,
         }
-        for failure in ("sdcard", "evict", "none"):
+        expected = ["stop-mtp", "umount /sdcard", "evict", "umount /data", "stop-hal", "umount /vendor"]
+        failures = {"mtp": 1, "sdcard": 2, "evict": 3, "data": 4, "hal": 5, "vendor": 5, "none": 6}
+        for failure, steps in failures.items():
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
                 base = Path(tmp)
-                for name in ("awk", "mv", "rm"):
+                for name in ("awk", "mv", "rm", "mkdir", "rmdir", "timeout"):
                     (base / name).symlink_to(shutil.which(name))
                 for name, body in commands.items():
                     command = base / name
                     command.write_text("#!/bin/sh\nset -eu\n" + body + "\n")
                     command.chmod(0o700)
-
                 refs = base / "j706f-fbe-refs"
                 lock = base / "j706f-lock-type"
+                pending = base / "j706f-relocking"
+                (base / "j706f-mtp-active").mkdir()
                 refs.write_text("abcdef\n")
                 lock.write_text("unlocked\n")
-                (base / "mounts").write_text("dev /data f2fs ro\ndev /sdcard none ro\ndev /vendor ext4 ro\n")
-                result = subprocess.run(
-                    ["/bin/sh", "-c", script, "j706f-data.sh", "lock"], cwd=base,
-                    env={"PATH": tmp, "FAIL": failure}, text=True, capture_output=True,
-                )
-                calls = (base / "calls").read_text().splitlines()
-                self.assertIn("umount /sdcard", calls)
-                if failure == "none":
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIn("--evict abcdef", calls)
-                    self.assertEqual((base / "mounts").read_text(), "")
-                    self.assertFalse(refs.exists())
-                    self.assertFalse(lock.exists())
-                else:
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertEqual(lock.read_text(), "unlocked\n")
-                    if failure == "evict":
-                        self.assertIn("--evict abcdef", calls)
-                        self.assertEqual(refs.read_text(), "abcdef\n")
-                        # Retrying lock after /data unmounted must NOT silently discard retained refs.
-                        retry = subprocess.run(
-                            ["/bin/sh", "-c", script, "j706f-data.sh", "lock"], cwd=base,
-                            env={"PATH": tmp, "FAIL": "none"}, text=True, capture_output=True,
-                        )
-                        self.assertNotEqual(retry.returncode, 0)
-                        self.assertEqual(refs.read_text(), "abcdef\n")
-                        self.assertEqual(lock.read_text(), "unlocked\n")
+                mounts = base / "mounts"
+                mounts.write_text("dev /data f2fs ro\ndev /sdcard none ro\ndev /vendor ext4 ro\n")
+
+                def run(fault):
+                    result = subprocess.run(
+                        ["/bin/sh", "-c", script, "j706f-data.sh", "lock"], cwd=base,
+                        env={"PATH": tmp, "FAIL": fault}, text=True, capture_output=True, timeout=7)
+                    self.assertNotIn("abcdef", result.stdout + result.stderr)
+                    return result
+
+                result = run(failure)
+                self.assertEqual(result.returncode == 0, failure == "none", result.stderr)
+                self.assertEqual((base / "calls").read_text().splitlines(), expected[:steps])
+                self.assertEqual(pending.exists(), failure != "none")
+                if steps <= 4:
+                    self.assertIn("/data", mounts.read_text())
+                    self.assertEqual(refs.read_text(), "abcdef\n")
+                if failure != "none":
+                    retry = run("none")
+                    self.assertEqual(retry.returncode, 0, retry.stderr)
+                self.assertEqual(mounts.read_text(), "")
+                for state in (pending, refs, lock, base / "j706f-data-operation"):
+                    self.assertFalse(state.exists())
+                # Never discard pending references if /data vanished externally.
+                refs.write_text("abcdef\n")
+                self.assertNotEqual(run("none").returncode, 0)
+                self.assertTrue(refs.exists())
 
 
 if __name__ == "__main__":

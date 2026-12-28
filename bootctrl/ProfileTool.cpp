@@ -1,20 +1,39 @@
 // Read-only multi-firmware security profile CLI for TB-J706F recovery.
 #include "RomProfile.h"
+#include "F2fsCheckpoint.h"
 
 #include <cstdio>
 #include <cstring>
+#include <linux/fs.h>
 #include <string>
+#include <sys/ioctl.h>
 
 namespace {
 
-std::string sanitize(const std::string& value) {
+bool checkUserdataF2fs() {
+    const int fd = open("/dev/block/by-name/userdata", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat st{}, physical{};
+    uint64_t bytes = 0;
+    int ro = 0;
+    const bool ok = !fstat(fd, &st) && S_ISBLK(st.st_mode) &&
+                    !lstat("/dev/block/sda15", &physical) && S_ISBLK(physical.st_mode) &&
+                    st.st_rdev == physical.st_rdev &&
+                    !ioctl(fd, BLKROGET, &ro) && ro == 1 &&
+                    !ioctl(fd, BLKGETSIZE64, &bytes) &&
+                    j706f::f2fs::cleanSingleDevice(fd, bytes);
+    close(fd);
+    return ok;
+}
+
+std::string sanitize(const std::string& value, bool mountOptions = false) {
     std::string out;
     out.reserve(value.size());
     for (char c : value) {
         const bool allowed =
             (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
             (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '/' ||
-            c == ',' || c == ':' || c == '-';
+            c == ',' || c == ':' || c == '-' || (mountOptions && c == '=');
         out.push_back(allowed ? c : '_');
     }
     return out;
@@ -45,7 +64,7 @@ void printEnv(const RomProfileResult& result) {
     std::printf("PIN_FILE=%s\n", sanitize(result.pin_file).c_str());
     std::printf("HAL_KEYMASTER=%s\n", sanitize(result.hal_keymaster).c_str());
     std::printf("DATA_FS=%s\n", sanitize(result.data_fs).c_str());
-    std::printf("DATA_MOUNT_OPTS=%s\n", sanitize(result.data_mount_opts).c_str());
+    std::printf("DATA_MOUNT_OPTS=%s\n", sanitize(result.data_mount_opts, true).c_str());
     std::printf("UNLOCK_SUPPORTED=%s\n", unlock);
     std::printf("REASON=%s\n", sanitize(result.reason).c_str());
 }
@@ -53,9 +72,14 @@ void printEnv(const RomProfileResult& result) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && !std::strcmp(argv[1], "--check-f2fs")) {
+        if (checkUserdataF2fs()) return 0;
+        std::fprintf(stderr, "J706F: cannot verify a clean read-only F2FS checkpoint\n");
+        return 1;
+    }
     if (argc < 2 || argc > 3) {
         std::fprintf(stderr,
-                     "usage: j706f-profile --inspect|--check|--env [vendor_root]\n");
+                     "usage: j706f-profile --inspect|--check|--env [vendor_root] or --check-f2fs\n");
         return 2;
     }
     const std::string mode(argv[1]);

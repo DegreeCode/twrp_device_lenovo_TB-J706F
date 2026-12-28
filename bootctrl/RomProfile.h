@@ -223,8 +223,8 @@ inline void parseFstabData(const std::string& text, RomProfileResult& result,
                 result.data_fs = fs;
                 if (fs == "f2fs") {
                     result.data_mount_opts = inlinecrypt
-                        ? "ro,inlinecrypt,disable_roll_forward"
-                        : "ro,disable_roll_forward";
+                        ? "ro,inlinecrypt,nodiscard,background_gc=off"
+                        : "ro,nodiscard,background_gc=off";
                 } else {
                     result.data_mount_opts = "ro,noload";
                 }

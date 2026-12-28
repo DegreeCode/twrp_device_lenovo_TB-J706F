@@ -13,8 +13,32 @@ restore_nodes() {
     done
 }
 stop_all() {
+    # A stop request is asynchronous. Leave the RAM copy and device nodes
+    # intact until the services which use them have actually stopped.
+    pending=
     for name in j706f-gatekeeper j706f-keymaster j706f-keymaster-41 j706f-qsee j706f-qseecomd; do
-        stop "$name" || true
+        state=$(getprop "init.svc.$name") || return 1
+        case "$state" in
+            ''|stopped) continue ;; # An unused HAL may never have started.
+        esac
+        pending="$pending $name"
+        stop "$name" || echo "J706F: stop request failed for $name" >&2
+    done
+    attempt=0
+    while [ -n "$pending" ]; do
+        waiting=
+        for name in $pending; do
+            state=$(getprop "init.svc.$name") || return 1
+            [ "$state" = stopped ] || waiting="$waiting $name"
+        done
+        pending=$waiting
+        [ -n "$pending" ] || break
+        attempt=$((attempt + 1))
+        if [ "$attempt" -ge 30 ]; then
+            echo "J706F: vendor services still active:$pending" >&2
+            return 1
+        fi
+        short_sleep
     done
     restore_nodes
     if [ -f /tmp/j706f-ssd.img ] && [ -f /tmp/j706f-ssd.sha256 ]; then

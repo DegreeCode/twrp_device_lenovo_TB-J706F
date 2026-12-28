@@ -644,7 +644,8 @@ inline bool isPathMounted(const std::string& mountPoint) {
 inline bool lockReadOnlyDataStrict() {
     if (lab()) return false;
     return runDataHelper("lock") == 0 && !isPathMounted("/data") &&
-           !isPathMounted("/sdcard");
+           !isPathMounted("/sdcard") && !isPathMounted("/vendor") &&
+           access("/tmp/j706f-relocking", F_OK) != 0 && errno == ENOENT;
 }
 
 inline void lockReadOnlyData() {

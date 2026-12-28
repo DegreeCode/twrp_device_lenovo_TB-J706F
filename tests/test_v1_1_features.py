@@ -950,7 +950,7 @@ int main(int argc, char** argv) {
         check(r.hal_keymaster == "hidl_4_1", "zui14 keymaster 4.1");
         check(r.hal_gatekeeper == "hidl_1_0", "zui14 gatekeeper");
         check(r.data_fs == "f2fs", "zui14 f2fs");
-        check(r.data_mount_opts == "ro,inlinecrypt,disable_roll_forward", "zui14 opts");
+        check(r.data_mount_opts == "ro,inlinecrypt,nodiscard,background_gc=off", "zui14 opts");
         check(r.metadata_encryption == "none", "zui14 metadata");
         check(r.elf_verified, "zui14 elf");
         check(r.unlock_supported, "zui14 unlock");

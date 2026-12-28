@@ -9,12 +9,41 @@ else
     test ! -e /dev/block/sde
 fi
 case "$(getprop ro.boot.slot_suffix)" in
-    _a) current=a; other=b;;
-    _b) current=b; other=a;;
+    _a) current=a; other=b; index=0;;
+    _b) current=b; other=a; index=1;;
     *) exit 1;;
 esac
 model=/tmp/j706f-gpt
 cmp /gpt-initial "$model"
+if [ ! -f /mock-lun ]; then
+    # Shadow a real dependency on a separate, disposable vendor mount. A
+    # vendor-first loader would pin the copy even after the status client exits.
+    test "$(stat -f -c %T /tmp)" = tmpfs
+    if grep -q ' /vendor ' /proc/mounts; then exit 1; fi
+    cp -r /vendor/etc/vintf /tmp/boot-vintf
+    mount -t tmpfs tmpfs /vendor
+    mkdir -p /vendor/etc /vendor/lib64
+    cp -r /tmp/boot-vintf /vendor/etc/vintf
+    cp /system/lib64/android.hardware.boot@1.2.so /vendor/lib64/
+    mount -t tmpfs -o remount,ro tmpfs /vendor
+    grep -q ' /vendor tmpfs ro,' /proc/mounts
+    for round in 1 2; do
+        timeout 20 j706f-bootctl --status >/tmp/slot-status
+        grep -qx "current_slot=$index" /tmp/slot-status
+        grep -qx "active_slot=$index" /tmp/slot-status
+        if [ "$round" = 1 ]; then
+            # Never stop the HAL or wait for idle before testing the unmount.
+            umount /vendor
+        fi
+        for i in $(seq 1 20); do
+            if [ "$(getprop init.svc.boot-hal-1-2)" = stopped ]; then break; fi
+            sleep 1
+        done
+        test "$(getprop init.svc.boot-hal-1-2)" = stopped
+        cmp /gpt-initial "$model"
+    done
+    echo 'PASS Boot HAL vendor unmount, idle exit and restart'
+fi
 setprop fastbootd.protocol tcp
 start fastbootd
 trap 'getprop | grep -Ei "fastboot|boot-hal|j706f_lab"; stop fastbootd' EXIT

@@ -13,8 +13,8 @@ body:
     id: version
     attributes:
       label: TWRP Version / Commit
-      description: Release tag, image filename, or commit SHA (e.g., `v1.1.5` / `3.7.1_12-J706F-v1.1.5`).
-      placeholder: "v1.1.5 (twrp-J706F-v1.1.5.img)"
+      description: Release tag, image filename, or commit SHA (e.g., `v1.1.6` / `3.7.1_12-J706F-v1.1.6`).
+      placeholder: "v1.1.6 (twrp-J706F-v1.1.6.img)"
     validations:
       required: true
 
@@ -58,7 +58,7 @@ body:
       label: Steps to Reproduce
       description: Exact commands or TWRP UI actions to reproduce the issue.
       placeholder: |
-        1. Boot TWRP via `fastboot boot twrp-J706F-v1.1.5.img`
+        1. Boot TWRP via `fastboot boot twrp-J706F-v1.1.6.img`
         2. Run ...
         3. Observe ...
     validations:

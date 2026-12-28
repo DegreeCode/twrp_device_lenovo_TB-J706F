@@ -50,6 +50,6 @@ PRODUCT_DEFAULT_PROPERTY_OVERRIDES += \
     ro.vendor.build.security_patch=2023-08-05
 PRODUCT_PACKAGES += j706f-stage j706f-decrypt
 PRODUCT_PACKAGES += update_engine_sideload
-PRODUCT_PACKAGES += j706f-bootctl
+PRODUCT_PACKAGES += j706f-bootctl j706f-boot-hal
 PRODUCT_PACKAGES += j706f-profile
 PRODUCT_PACKAGES += j706f-wipe

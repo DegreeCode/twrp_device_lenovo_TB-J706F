@@ -85,7 +85,7 @@ int main(int argc, char** argv) {
         check(r.hal_gatekeeper == "hidl_1_0", "row gatekeeper");
         check(r.fstab_source == "fstab.default", "row fstab source");
         check(r.data_fs == "f2fs", "row data fs");
-        check(r.data_mount_opts == "ro,inlinecrypt,disable_roll_forward",
+        check(r.data_mount_opts == "ro,inlinecrypt,nodiscard,background_gc=off",
               "row data mount opts");
         check(r.fileencryption == "ice", "row fileencryption");
         check(r.metadata_encryption == "none", "row metadata encryption");
@@ -115,7 +115,7 @@ int main(int argc, char** argv) {
         check(r.hal_gatekeeper == "hidl_1_0", "zui hidl gatekeeper");
         check(r.fstab_source == "fstab.default", "zui hidl fstab");
         check(r.data_fs == "f2fs", "zui hidl data fs");
-        check(r.data_mount_opts == "ro,inlinecrypt,disable_roll_forward",
+        check(r.data_mount_opts == "ro,inlinecrypt,nodiscard,background_gc=off",
               "zui hidl opts");
         check(r.metadata_encryption == "none", "zui hidl metadata");
         check(r.elf_verified, "zui hidl elf");
@@ -428,7 +428,7 @@ class Beta6MultiRomTest(unittest.TestCase):
             "hal_gatekeeper=hidl_1_0",
             "fstab_source=fstab.default",
             "data_fs=f2fs",
-            "data_mount_opts=ro,inlinecrypt,disable_roll_forward",
+            "data_mount_opts=ro,inlinecrypt,nodiscard,background_gc=off",
             "metadata_encryption=none",
             "elf_verified=1",
             "unlock_supported=1",
@@ -459,7 +459,10 @@ class Beta6MultiRomTest(unittest.TestCase):
             key, sep, value = line.partition("=")
             self.assertEqual(sep, "=")
             self.assertIn(key, expected_keys)
-            self.assertRegex(value, allowed)
+            if key == "DATA_MOUNT_OPTS":
+                self.assertEqual(value, "ro,inlinecrypt,nodiscard,background_gc=off")
+            else:
+                self.assertRegex(value, allowed)
             values[key] = value
         self.assertEqual(set(values), expected_keys)
         self.assertEqual(values["PROFILE_ID"], "row_a11_s630601")

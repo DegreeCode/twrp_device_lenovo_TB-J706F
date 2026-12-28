@@ -18,7 +18,8 @@ from build import GOODIX, ROOT, SIZE, STOCK, digest, entries, require, unpack_bo
 
 HEALTH_IMPL = 'system/lib64/hw/android.hardware.health@2.0-impl-2.1.so'
 HEALTH_SERVICE = 'android.hardware.health@2.1-service'
-BOOT_HAL = 'system/lib64/hw/android.hardware.boot@1.0-impl-j706f.so'
+BOOT_HAL = 'system/bin/j706f-boot-hal'
+LEGACY_BOOT_HAL = 'system/lib64/hw/android.hardware.boot@1.0-impl-j706f.so'
 
 
 @dataclass(frozen=True)
@@ -43,21 +44,45 @@ RELEASES = {
                               has_guarded_activation=True),
     'v1.1.5': ReleaseFeatures(has_thermal=True, has_korean=True, has_v1_1_ota_and_media=True,
                               has_guarded_activation=True),
+    'v1.1.6': ReleaseFeatures(has_thermal=True, has_korean=True, has_v1_1_ota_and_media=True,
+                              has_guarded_activation=True),
 }
 
 
-def check_boot_control(files, scratch):
-    impl = files.get(BOOT_HAL, b'')
+def check_boot_control(files, scratch, path=BOOT_HAL):
+    impl = files.get(path, b'')
     require(impl[:5] == b'\x7fELF\x02' and impl[18:20] == b'\xb7\0', 'Boot Control ARM64 implementation')
     require(b'ro.boot.slot_suffix' in impl and b'/dev/block/sde' in impl, 'J706F slot sources')
     require(b'/dev/block/by-name/misc' not in impl, 'unexpected misc boot control')
     scratch.write_bytes(impl)
-    symbols = subprocess.check_output(['readelf', '--dyn-syms', '-W', scratch], text=True)
-    require(re.search(r'FUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+HIDL_FETCH_IBootControl$', symbols, re.M),
-            'missing Boot Control HAL factory')
-    rc = files['system/etc/init/android.hardware.boot@1.2-service.rc']
-    require(b'interface android.hardware.boot@1.0::IBootControl default' in rc, 'Boot HAL service')
-    print('Verified J706F Boot Control implementation, exported factory and service.')
+    symbols = subprocess.check_output(['readelf', '--dyn-syms', '--demangle', '-W', scratch], text=True)
+    rc_path = 'system/etc/init/android.hardware.boot@1.2-service.rc'
+    rc = files[rc_path]
+    if path == LEGACY_BOOT_HAL:
+        require(re.search(r'FUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+HIDL_FETCH_IBootControl$', symbols, re.M),
+                'missing Boot Control HAL factory')
+        require(b'interface android.hardware.boot@1.0::IBootControl default' in rc, 'Boot HAL service')
+        return
+    require('LazyServiceRegistrar::registerService(' in symbols and
+            'HIDL_FETCH_IBootControl' not in symbols and 'Passthrough' not in symbols,
+            'expected direct lazy Boot HAL registration')
+    expected = ['service boot-hal-1-2 /' + BOOT_HAL,
+                *(f'interface android.hardware.boot@1.{v}::IBootControl default' for v in range(3)),
+                'user root', 'group root', 'setenv LD_LIBRARY_PATH /system/lib64',
+                'disabled', 'oneshot', 'seclabel u:r:recovery:s0']
+    require([l.strip() for l in rc.decode().splitlines() if l.strip()] == expected,
+            'unexpected Boot HAL startup or library path')
+    for name, body in files.items():
+        require(not re.fullmatch(r'android\.hardware\.boot@1\.\d+-(?:service(?:\.rc)?|impl.*\.so)',
+                                 name.rsplit('/', 1)[-1]) or name == rc_path,
+                'unexpected alternate Boot HAL ' + name)
+        if name.endswith('.rc') and name != rc_path:
+            require(not re.search(rb'(?m)^\s*interface\s+android\.hardware\.boot@', body),
+                    'duplicate Boot HAL interface in ' + name)
+    manifest = files.get('vendor/etc/vintf/manifest/android.hardware.boot@1.2.xml', b'')
+    require(b'<transport>hwbinder</transport>' in manifest and
+            b'<fqname>@1.2::IBootControl/default</fqname>' in manifest, 'missing Boot HAL transport')
+    print('Verified direct J706F Boot HAL, lazy registration and recovery library path.')
 
 
 def check_dependencies(files, scratch, tools=(), extra_paths=()):
@@ -65,21 +90,28 @@ def check_dependencies(files, scratch, tools=(), extra_paths=()):
     pending = ['system/bin/' + n for n in ('init', 'adbd', 'recovery', 'linker64', *tools)]
     pending.extend(extra_paths)
     checked = set()
-    while pending:
-        path = pending.pop()
+
+    def visit(path, system_only=False):
         if path in checked:
-            continue
+            return
         checked.add(path)
         data = files[path]
         require(data.startswith(b'\x7fELF'), 'expected ELF at ' + path)
         scratch.write_bytes(data)
         table = subprocess.check_output(['readelf', '-dW', scratch], text=True,
                                         env=dict(os.environ, LC_ALL='C'))
+        dirs = ('system/lib64/',) if system_only else ('system/lib64/', 'vendor/lib64/', 'lib64/')
         for lib in re.findall(r'\(NEEDED\).*?\[(.*?)\]', table):
-            candidates = [d + lib for d in ('system/lib64/', 'vendor/lib64/', 'lib64/')]
-            target = next((p for p in candidates if p in files), None)
+            require('/' not in lib, 'unexpected dependency path ' + lib)
+            target = next((d + lib for d in dirs if d + lib in files), None)
             require(target, f'{path} requires missing {lib}')
-            pending.append(target)
+            visit(target, system_only)
+
+    # Visit the complete Boot HAL dependency tree before the broader search.
+    if BOOT_HAL in pending:
+        visit(BOOT_HAL, system_only=True)
+    for path in pending:
+        visit(path)
     print(f'Checked shared library dependencies for {len(checked)} ELF files.')
 
 
@@ -178,7 +210,7 @@ def check_health(files):
 
 def check_usb(files, version):
     rc = files['init.recovery.qcom.rc']
-    if version in ('v1.1.4', 'v1.1.5'):
+    if version in ('v1.1.4', 'v1.1.5', 'v1.1.6'):
         require(rc == (ROOT / 'recovery/root/init.recovery.qcom.rc').read_bytes(), 'device init')
     else:
         # Earlier releases removed f2 in the device rc, after the common init action.
@@ -300,8 +332,8 @@ def check_recovery_policy(files):
             'missing controlled wipe/format policy')
 
 
-def check_slot_guards(files):
-    hal = files[BOOT_HAL]
+def check_slot_guards(files, boot_hal=BOOT_HAL):
+    hal = files[boot_hal]
     for token in (b'ro.boot.j706f_lab', b'/tmp/j706f-gpt.new', b'liblp.so',
                   b'J706F recovery boot control is read-only'):
         require(token in hal, 'missing slot guard ' + token.decode())
@@ -327,15 +359,59 @@ def check_clock(files):
         require('j706f-rtc' not in files, 'unexpected device calibration')
 
 
-def check_security_stack(files):
+def check_data_mount(files, version):
+    script = files['system/etc/j706f-data.sh']
+    if version != 'v1.1.6':
+        # Earlier images embedded the previous mount helper.
+        expected = {
+            'v1.0': '6593ccd3f0c937fd7bfe40700768b33231dc06aeba0bf5571b29d49784c6485f',
+            'v1.0.1': '98a3a4aa9cbbc2697d6ba1792dbf8804b9ab6c6783274d87c7b90f16ddd7df5a',
+            'v1.0.2': '2dd6e696c0ae5857a70907d1f64ad941661ab14c19ec9b45e3000bf7b716c24d',
+            'v1.1.0': '2dd6e696c0ae5857a70907d1f64ad941661ab14c19ec9b45e3000bf7b716c24d',
+        }.get(version, '93ce3c99ff176266206ab2f8cbe62273ecd16b0d27b463b2004b90e19465040c')
+        require(hashlib.sha256(script).hexdigest() == expected, 'unexpected legacy data helper')
+        return
+    require(script == (ROOT / 'recovery/root/j706f-data.sh').read_bytes() and
+            files.get('j706f-data.sh', script) == script, 'unexpected read-only data helper')
+    profile = files['system/bin/j706f-profile']
+    for marker in (b'--check-f2fs', b'J706F: cannot verify a clean read-only F2FS checkpoint',
+                   b'ro,inlinecrypt,nodiscard,background_gc=off', b'ro,nodiscard,background_gc=off'):
+        require(marker in profile, 'missing F2FS guard ' + marker.decode())
+    require(b'disable_roll_forward' not in profile and b'norecovery' not in profile,
+            'unsafe F2FS recovery options in profile')
+
+
+def check_relock(files):
+    for path, marker in (
+        ('system/bin/recovery', b'J706F_MTP_STOPPED'),
+        ('system/bin/recovery', b'J706F: MTP child shutdown unconfirmed'),
+        ('system/lib64/libtwrpmtp-ffs.so', b'J706F: internal MTP storage without inode watches'),
+        ('system/bin/j706f-decrypt', b'J706F: fscrypt key absent'),
+        ('system/bin/j706f-decrypt', b'J706F: fscrypt status failed'),
+        ('system/bin/j706f-fbe', b'J706F: vendor umount attempt='),
+        ('system/bin/j706f-fbe', b'J706F: vendor candidate pid='),
+        ('system/bin/j706f-fbe', b'J706F: vendor scan mounts='),
+    ):
+        require(marker in files.get(path, b''), 'missing relock check in ' + path)
+    require(files.get('system/bin/twrp'), 'missing MTP shutdown client')
+
+
+def check_security_stack(files, version):
     check_vendor_pins(files, 'j706f-row.sha256')
     require(b'libfscrypttwrp.so' in files['system/bin/j706f-fbe'],
             'missing fscrypt parser dependency')
     for dep in (b'libbinder_ndk.so', b'libhidlbase.so', b'AServiceManager_checkService'):
         require(dep in files['system/bin/j706f-fbe'], 'missing passive HAL discovery')
 
-    require(files["system/etc/j706f-security.sh"] ==
-            (ROOT / "recovery/root/j706f-security.sh").read_bytes(), "missing service gate")
+    security = files["system/etc/j706f-security.sh"]
+    if version == 'v1.1.6':
+        require(security == (ROOT / "recovery/root/j706f-security.sh").read_bytes() and
+                files.get("j706f-security.sh", security) == security, "unexpected service gate")
+        check_relock(files)
+    else:
+        require(hashlib.sha256(security).hexdigest() ==
+                '31af34966ba70c08ca0655c15dd3c8ca8ac6280bc052d07cae1b2495c25d912e',
+                'unexpected legacy service gate')
     for name in ("qsee", "keymaster", "gatekeeper"):
         require(re.search(r"^service j706f-" + name + r" /vendor/bin/hw/[^\n]+\n    disabled\n    oneshot",
                           files["init.recovery.qcom.rc"].decode(), re.M), "automatic vendor service")
@@ -353,8 +429,7 @@ def check_security_stack(files):
             b'ro.build.version.security_patch=2023-08-05\n' in props and
             b'ro.vendor.build.security_patch=2023-08-05\n' in props,
             "missing ROW Keymaster OS/patchlevel props")
-    require(files["system/etc/j706f-data.sh"] ==
-            (ROOT / "recovery/root/j706f-data.sh").read_bytes(), "missing data session helper")
+    check_data_mount(files, version)
     require(b'gatekeeper rejected credential' in files["system/bin/j706f-decrypt"],
             "missing synthetic password credential path")
 
@@ -383,15 +458,16 @@ def check_ramdisk(files, version, scratch):
     require(('3.7.1_12-J706F-' + version).encode() in recovery, 'TWRP build identifier')
     check_theme_and_touch(files)
     check_recovery_policy(files)
-    check_boot_control(files, scratch)
-    check_slot_guards(files)
+    boot_hal = BOOT_HAL if version == 'v1.1.6' else LEGACY_BOOT_HAL
+    check_boot_control(files, scratch, boot_hal)
+    check_slot_guards(files, boot_hal)
     check_clock(files)
     check_health(files)
-    check_security_stack(files)
+    check_security_stack(files, version)
     check_usb(files, version)
-    if version in ('v1.1.4', 'v1.1.5'):
+    if version in ('v1.1.4', 'v1.1.5', 'v1.1.6'):
         check_mtp_reconnect(files)
-    if version == 'v1.1.5':
+    if version in ('v1.1.5', 'v1.1.6'):
         check_ffs_reset(files)
     check_dynamic_partitions(files, writable_media=features.has_v1_1_ota_and_media)
     require('system/etc/twrp.flags' not in files, 'unexpected mount overrides')
@@ -401,10 +477,12 @@ def check_ramdisk(files, version, scratch):
     require(b'sweet' not in props and b'sweet,sweetin' not in recovery, 'donor identifiers')
 
     tools = ('lpdump', 'lpdumpd', 'servicemanager', 'fastbootd', 'mount.ntfs',
-             'android.hardware.boot@1.2-service', HEALTH_SERVICE, 'hwservicemanager',
+             HEALTH_SERVICE, 'hwservicemanager',
              'j706f-fbe', 'j706f-stage', 'j706f-decrypt', 'j706f-bootctl',
              'j706f-profile', 'j706f-wipe')
-    extra_paths = (BOOT_HAL, HEALTH_IMPL) + tuple('system/lib64/' + name + '.so' for name in (
+    if boot_hal == LEGACY_BOOT_HAL:
+        tools += ('android.hardware.boot@1.2-service',)
+    extra_paths = (boot_hal, HEALTH_IMPL) + tuple('system/lib64/' + name + '.so' for name in (
         'android.hardware.gatekeeper@1.0', 'android.hardware.keymaster@4.0',
         'android.hardware.keymaster@4.1', 'android.hidl.allocator@1.0',
         'android.hidl.memory@1.0', 'libhidlmemory', 'libion', 'libxml2', 'libsqlite'))
@@ -431,8 +509,8 @@ def check_ramdisk(files, version, scratch):
         require(b"J706F: controlled A/B payload.bin OTA allowed" in recovery,
                 "missing controlled A/B OTA policy")
     if features.has_guarded_activation:
-        check_ota_activation(files)
-    if version in ('v1.1.3', 'v1.1.4', 'v1.1.5'):
+        check_ota_activation(files, boot_hal)
+    if version in ('v1.1.3', 'v1.1.4', 'v1.1.5', 'v1.1.6'):
         for marker in (b'J706F: unverified S630601 firmware or retained AVB chain',
                        b'J706F: retained OTA partitions changed or unlocked'):
             require(marker in recovery, 'missing stock-dependent OTA guard')
@@ -450,10 +528,10 @@ def check_ramdisk(files, version, scratch):
     check_dependencies(files, scratch, tools, extra_paths)
 
 
-def check_ota_activation(files):
+def check_ota_activation(files, boot_hal=BOOT_HAL):
     for path, marker in (
-            (BOOT_HAL, b'J706F: OTA mark rejected'),
-            (BOOT_HAL, b'J706F: OTA already running or lock unavailable'),
+            (boot_hal, b'J706F: OTA mark rejected'),
+            (boot_hal, b'J706F: OTA already running or lock unavailable'),
             ('system/bin/recovery', b'J706F: verified OTA activation failed'),
             ('system/bin/update_engine_sideload', b'J706F: refusing download without unbootable target'),
             ('system/bin/update_engine_sideload', b'J706F: deferring activation to recovery')):
@@ -489,7 +567,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=RELEASES, default='v1.1.5')
+    parser.add_argument('--version', choices=RELEASES, default='v1.1.6')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:

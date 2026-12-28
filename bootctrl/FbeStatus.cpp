@@ -1,4 +1,5 @@
-// Inspect recovery prerequisites without mounting data or requesting a key.
+// Inspect recovery prerequisites and release the verified read-only vendor mount.
+#include "VendorUnmount.h"
 #include <algorithm>
 #include <android/hardware/gatekeeper/1.0/IGatekeeper.h>
 #include <android/hardware/keymaster/4.0/IKeymasterDevice.h>
@@ -138,10 +139,21 @@ static bool checkHardware() {
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
     const bool hardware = !strcmp(argv[1], "--check-hardware");
-    if (!hardware && strcmp(argv[1], "--status")) return 2;
+    const bool release = !strcmp(argv[1], "--unmount-vendor");
+    if (!hardware && !release && strcmp(argv[1], "--status")) return 2;
     if (!isolated()) {
         fprintf(stderr, "J706F: storage isolation check failed\n");
         return 1;
+    }
+    if (release) {
+        char value[PROPERTY_VALUE_MAX]{};
+        if (getuid() != 0 || property_get("ro.boot.j706f_lab", value, "")) return 1;
+        property_get("init.svc.recovery", value, "");
+        if (strcmp(value, "running")) return 1;
+        property_get("ro.product.vendor.device", value, "");
+        if (strcmp(value, "J706F")) return 1;
+        property_get("ro.boot.slot_suffix", value, "");
+        return j706f::vendor::unmountSlot(value) ? 0 : 1;
     }
     if (hardware) {
         const bool ready = checkHardware();

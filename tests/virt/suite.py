@@ -65,7 +65,10 @@ def cases(helper, fscrypt):
         "PASS both super metadata slots", "PASS super round trip",
     )
     for slot, other in (("a", "b"), ("b", "a")):
-        yield slot, ["--slot", slot], FULL + (f"PASS fastbootd {slot} -> {other} -> {slot}",)
+        yield slot, ["--slot", slot], FULL + (
+            "PASS Boot HAL vendor unmount, idle exit and restart",
+            f"PASS fastbootd {slot} -> {other} -> {slot}",
+        )
     for case, option, reason in (
         ("protected", "--mock-lun", "read-only-HAL"),
         ("empty", "--empty-target", "empty-logical-partitions"),

@@ -1,16 +1,16 @@
 LOCAL_PATH := $(call my-dir)
 
 include $(CLEAR_VARS)
-LOCAL_MODULE := android.hardware.boot@1.0-impl-j706f
+LOCAL_MODULE := j706f-boot-hal
 LOCAL_MODULE_TAGS := optional
 LOCAL_MULTILIB := 64
-LOCAL_MODULE_PATH := $(TARGET_RECOVERY_ROOT_OUT)/system/lib64/hw
+LOCAL_MODULE_PATH := $(TARGET_RECOVERY_ROOT_OUT)/system/bin
 LOCAL_SRC_FILES := BootControl.cpp
 LOCAL_CPPFLAGS := -Wall -Wextra -Werror -std=c++17
 LOCAL_C_INCLUDES := external/boringssl/src/include
 LOCAL_SHARED_LIBRARIES := android.hardware.boot@1.0 android.hardware.boot@1.1 \
     android.hardware.boot@1.2 libhidlbase libutils liblog libz liblp libbase libcrypto
-include $(BUILD_SHARED_LIBRARY)
+include $(BUILD_EXECUTABLE)
 
 # Read-only capability probe. No Android credential or key retrieval.
 include $(CLEAR_VARS)

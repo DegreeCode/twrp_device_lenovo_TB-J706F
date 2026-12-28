@@ -132,10 +132,12 @@ int main() {
 
     def test_configfs_handshake_and_child_cleanup(self):
         config = function("+static bool SetJ706FUsbConfig(")
-        disable = function(" bool TWPartitionManager::Disable_MTP(void) {")
+        stop = function("+bool TWPartitionManager::Stop_MTP_Child(void) {")
+        disable = function("+bool TWPartitionManager::Disable_MTP(void) {")
         self.run_cpp(r"""
 #include <cassert>
 #include <chrono>
+#include <mutex>
 #include <string>
 #include <vector>
 #include <sys/wait.h>
@@ -168,14 +170,17 @@ bool WaitForProperty(std::string key, std::string value, std::chrono::millisecon
 }
 struct TWPartitionManager {
     int mtppid = 42, mtp_write_fd = 8;
+    bool Stop_MTP_Child();
     bool Disable_MTP();
 };
-static int waits, kills, closes;
+static std::recursive_mutex j706fMtpMutex;
+static int waits, kills, closes, releaseAt = 2;
+#define rmdir(x) (0)
+#define usleep(x) ((void)0)
 static int fakeWait(int pid, int*, int flags) {
     assert(pid == 42);
-    if (waits++ == 0) { assert(flags == WNOHANG); return 0; }
-    assert(flags == 0);
-    return pid;
+    assert(flags == WNOHANG);
+    return ++waits >= releaseAt ? pid : 0;
 }
 #define waitpid fakeWait
 static int fakeKill(int pid, int sig) { assert(pid == 42 && sig == SIGKILL); ++kills; return 0; }
@@ -183,7 +188,7 @@ static int fakeKill(int pid, int sig) { assert(pid == 42 && sig == SIGKILL); ++k
 #define close(fd) do { assert((fd) == 8); ++closes; } while (0)
 #define property_set(...) ((void)0)
 namespace DataManager { void SetValue(const char*, int v) { assert(v == 0); } }
-""" + config + disable + r"""
+""" + config + stop + disable + r"""
 int main() {
     mode = state = "adb"; ready = "1";
     assert(SetJ706FUsbConfig("mtp,adb"));
@@ -193,14 +198,73 @@ int main() {
     assert(SetJ706FUsbConfig("mtp,adb") && calls.empty());
     TWPartitionManager pm;
     assert(pm.Disable_MTP() && state == "adb");
-    assert(waits == 2 && kills == 1 && closes == 1);
+    assert(waits == 2 && kills == 0 && closes == 1);
     assert(pm.mtppid == 0 && pm.mtp_write_fd == -1);
     assert(pm.Disable_MTP() && waits == 2 && closes == 1);
+    // Direct relock must not reset USB under a live ADB shell.
+    calls.clear(); mode = state = "mtp,adb";
+    TWPartitionManager hung;
+    waits = 0; releaseAt = 110;
+    assert(!hung.Stop_MTP_Child());
+    assert(hung.mtppid == 42 && hung.mtp_write_fd == -1 && kills == 1);
+    assert(calls.empty() && mode == "mtp,adb");
+    assert(hung.Stop_MTP_Child() && hung.mtppid == 0 && closes == 2);
+    mode = state = "adb";
     fail = "none"; calls.clear();
     assert(!SetJ706FUsbConfig("mtp,adb"));
     assert(calls == std::vector<std::string>({"set none","wait none","set adb"}));
     fail = "mtp,adb";
     assert(!SetJ706FUsbConfig("mtp,adb") && mode == "adb");
+}
+""")
+
+    def test_relock_closes_pipe_and_reaps_only_mtp(self):
+        stop = function("+bool TWPartitionManager::Stop_MTP_Child(void) {")
+        self.assertIn("if (read_count == 0) _exit(0);", PATCH)
+        self.run_cpp(r"""
+#include <cassert>
+#include <cerrno>
+#include <cstdlib>
+#include <mutex>
+#include <sys/wait.h>
+#include <unistd.h>
+#define TW_HAS_MTP
+#define LOGERR(...) ((void)0)
+static std::recursive_mutex j706fMtpMutex;
+static char kMtpActive[] = "/tmp/j706f-child-test.XXXXXX";
+namespace DataManager { void SetValue(const char*, int v) { assert(v == 0); } }
+struct TWPartitionManager {
+    pid_t mtppid;
+    int mtp_write_fd;
+    bool Stop_MTP_Child();
+};
+""" + stop + r"""
+int main() {
+    assert(mkdtemp(kMtpActive));
+    int cmd[2], ack[2];
+    assert(!pipe(cmd) && !pipe(ack));
+    pid_t other = fork();
+    assert(other >= 0);
+    if (!other) _exit(7);
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+        close(cmd[1]);
+        char c;
+        if (read(cmd[0], &c, 1) == 0) assert(write(ack[1], "X", 1) == 1);
+        _exit(0);
+    }
+    close(ack[1]);
+    close(cmd[0]);
+    TWPartitionManager pm{child, cmd[1]};
+    assert(pm.Stop_MTP_Child() && pm.mtppid == 0 && pm.mtp_write_fd == -1);
+    char c;
+    assert(read(ack[0], &c, 1) == 1 && c == 'X');
+    assert(waitpid(child, nullptr, WNOHANG) < 0 && errno == ECHILD);
+    assert(access(kMtpActive, F_OK) < 0 && errno == ENOENT);
+    int status;
+    assert(waitpid(other, &status, 0) == other && WEXITSTATUS(status) == 7);
+    assert(pm.Stop_MTP_Child());
 }
 """)
 

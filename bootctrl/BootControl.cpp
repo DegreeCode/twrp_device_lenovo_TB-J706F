@@ -15,6 +15,8 @@
 
 #include <android/hardware/boot/1.2/IBootControl.h>
 #include <fcntl.h>
+#include <hidl/HidlLazyUtils.h>
+#include <hidl/HidlTransportSupport.h>
 #include <log/log.h>
 #include <sys/system_properties.h>
 #include <unistd.h>
@@ -169,19 +171,17 @@ class BootControl final : public IBootControl {
         return Void();
     }
 };
-}  // namespace
 
-// The 1.2 service loads the 1.0 passthrough entry point and casts to 1.2.
-extern "C" __attribute__((visibility("default")))
-IBootControl* HIDL_FETCH_IBootControl(const char* name) {
-    if (!name || std::strcmp(name, "default")) return nullptr;
+// Construct the guarded implementation in the recovery executable. Passthrough
+// discovery can select the stock QTI implementation while FBE has /vendor mounted.
+android::sp<IBootControl> createBootControl() {
     char suffix[PROP_VALUE_MAX] = {};
     if (!__system_property_get("ro.boot.slot_suffix", suffix)) return nullptr;
     if (laboratory()) {
         auto disk = std::make_unique<j706f::LabDisk>();
         j706f::Slots initial{};
         if (!readModel(*disk) || !j706f::inspect(*disk, suffix, initial)) return nullptr;
-        return new BootControl(initial, true);
+        return android::sp<BootControl>::make(initial, true);
     }
     int fd = open("/dev/block/sde", O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
@@ -198,5 +198,21 @@ IBootControl* HIDL_FETCH_IBootControl(const char* name) {
         return nullptr;
     }
     ALOGI("Controlled HAL: current=%s active=%s", suffix, j706f::kSuffix[slots.active]);
-    return new BootControl(slots);
+    return android::sp<BootControl>::make(slots);
+}
+}  // namespace
+
+int main() {
+    android::hardware::configureRpcThreadpool(1, true);
+    auto service = createBootControl();
+    if (!service) return 1;
+    // Let hwservicemanager track clients, including fastbootd and the OTA
+    // installer. Relocking /data must never kill an in-flight slot operation.
+    auto& registrar = android::hardware::LazyServiceRegistrar::getInstance();
+    if (registrar.registerService(service, "default") != android::OK) {
+        ALOGE("J706F: failed to register recovery Boot HAL");
+        return 1;
+    }
+    android::hardware::joinRpcThreadpool();
+    return 1;
 }

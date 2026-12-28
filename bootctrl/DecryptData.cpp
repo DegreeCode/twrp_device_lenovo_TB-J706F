@@ -3,6 +3,7 @@
 // Never writes to /data, /metadata, or any block device.
 #include "SyntheticPassword.h"
 #include "Keystore2.h"
+#include "FbeKeyRemoval.h"
 
 #include <android-base/file.h>
 #include <android-base/unique_fd.h>
@@ -501,6 +502,7 @@ static bool evictKeyHex(const std::string& hex) {
         hex.size() != FSCRYPT_KEY_IDENTIFIER_SIZE * 2) {
         return false;
     }
+    if (hex.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) return false;
     std::vector<uint8_t> bytes(hex.size() / 2);
     for (size_t i = 0; i < bytes.size(); ++i) {
         unsigned int v = 0;
@@ -509,26 +511,16 @@ static bool evictKeyHex(const std::string& hex) {
     }
     unique_fd fd(open("/data", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     if (!fd.ok()) return false;
-    fscrypt_remove_key_arg arg{};
+    fscrypt_key_specifier spec{};
     if (bytes.size() == FSCRYPT_KEY_DESCRIPTOR_SIZE) {
-        arg.key_spec.type = FSCRYPT_KEY_SPEC_TYPE_DESCRIPTOR;
-        memcpy(arg.key_spec.u.descriptor, bytes.data(), FSCRYPT_KEY_DESCRIPTOR_SIZE);
+        spec.type = FSCRYPT_KEY_SPEC_TYPE_DESCRIPTOR;
+        memcpy(spec.u.descriptor, bytes.data(), FSCRYPT_KEY_DESCRIPTOR_SIZE);
     } else {
-        arg.key_spec.type = FSCRYPT_KEY_SPEC_TYPE_IDENTIFIER;
-        memcpy(arg.key_spec.u.identifier, bytes.data(), FSCRYPT_KEY_IDENTIFIER_SIZE);
+        spec.type = FSCRYPT_KEY_SPEC_TYPE_IDENTIFIER;
+        memcpy(spec.u.identifier, bytes.data(), FSCRYPT_KEY_IDENTIFIER_SIZE);
     }
-    if (ioctl(fd, FS_IOC_REMOVE_ENCRYPTION_KEY, &arg) != 0) {
-        fprintf(stderr, "J706F: FS_IOC_REMOVE_ENCRYPTION_KEY failed: %s\n", strerror(errno));
-        return false;
-    }
-    if (arg.removal_status_flags &
-        (FSCRYPT_KEY_REMOVAL_STATUS_FLAG_FILES_BUSY |
-         FSCRYPT_KEY_REMOVAL_STATUS_FLAG_OTHER_USERS)) {
-        fprintf(stderr, "J706F: warning: key removal incomplete status_flags=0x%x\n",
-                arg.removal_status_flags);
-        return false;
-    }
-    printf("evicted ref=%s status_flags=0x%x\n", hex.c_str(), arg.removal_status_flags);
+    if (!j706f::evictAndVerify(fd, spec)) return false;
+    puts("J706F: fscrypt key absent");
     return true;
 }
 
@@ -783,12 +775,16 @@ static bool unlockCeWithCredential(const sp<IKeymasterDevice>& km,
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        fprintf(stderr, "usage: j706f-decrypt --de | --lock-type | --ce-default | --ce-stdin | --evict <hex>\n");
+        fprintf(stderr, "usage: j706f-decrypt --de | --lock-type | --ce-default | --ce-stdin | --evict-stdin | --evict <hex>\n");
         return 2;
     }
     if (!checkSafeReadOnlyData()) {
         fprintf(stderr, "J706F: /data read-only safety check failed\n");
         return 1;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--evict-stdin")) {
+        std::string ref;
+        return readStdinCredential(ref) && evictKeyHex(ref) ? 0 : 1;
     }
     if (argc == 3 && !strcmp(argv[1], "--evict")) {
         return evictKeyHex(argv[2]) ? 0 : 1;

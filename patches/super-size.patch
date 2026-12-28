@@ -1,5 +1,5 @@
 diff --git a/Android.mk b/Android.mk
-index 383adca..0d1a35a 100644
+index 383adca..80f8444 100644
 --- a/Android.mk
 +++ b/Android.mk
 @@ -98,6 +98,7 @@ ifneq ($(TARGET_RECOVERY_REBOOT_SRC),)
@@ -10,6 +10,18 @@ index 383adca..0d1a35a 100644
 
  RECOVERY_API_VERSION := 3
  RECOVERY_FSTAB_VERSION := 2
+@@ -152,9 +153,8 @@ endif
+
+ ifeq ($(AB_OTA_UPDATER),true)
+     LOCAL_CFLAGS += -DAB_OTA_UPDATER=1
+-    TWRP_REQUIRED_MODULES += libhardware android.hardware.boot@1.0-service android.hardware.boot@1.0-service.rc \
+-    android.hardware.boot@1.1-service android.hardware.boot@1.1-service.rc android.hardware.boot@1.1.xml \
+-    android.hardware.boot@1.2-service android.hardware.boot@1.2-service.rc android.hardware.boot@1.2.xml
++    # The J706F recovery supplies its own binderized Boot HAL.
++    TWRP_REQUIRED_MODULES += libhardware android.hardware.boot@1.2-service.rc android.hardware.boot@1.2.xml
+ endif
+
+ ifeq ($(PRODUCT_USE_DYNAMIC_PARTITIONS),true)
 diff --git a/data.cpp b/data.cpp
 index 0078524..fe058c4 100644
 --- a/data.cpp
@@ -118,6 +130,23 @@ index 0078524..fe058c4 100644
  		return 0;
  	}
  	return -1;
+diff --git a/etc/init/android.hardware.boot@1.2-service.rc b/etc/init/android.hardware.boot@1.2-service.rc
+index f9874f4..c25764f 100644
+--- a/etc/init/android.hardware.boot@1.2-service.rc
++++ b/etc/init/android.hardware.boot@1.2-service.rc
+@@ -1,9 +1,10 @@
+-service boot-hal-1-2 /system/bin/android.hardware.boot@1.2-service
++service boot-hal-1-2 /system/bin/j706f-boot-hal
+     interface android.hardware.boot@1.0::IBootControl default
+     interface android.hardware.boot@1.1::IBootControl default
+     interface android.hardware.boot@1.2::IBootControl default
+     user root
+     group root
+-    setenv LD_LIBRARY_PATH /vendor/lib64:/vendor/lib:/system/lib64:/system/lib:/sbin
++    setenv LD_LIBRARY_PATH /system/lib64
+     disabled
++    oneshot
+     seclabel u:r:recovery:s0
 diff --git a/etc/init.rc b/etc/init.rc
 index 5c13ef7..ceba356 100644
 --- a/etc/init.rc
@@ -225,6 +254,26 @@ index 0d09400..5f106cb 100755
  }
 
  int GUIAction::checkforapp(std::string arg __unused)
+diff --git a/gui/gui.cpp b/gui/gui.cpp
+index 874cdd9..09bc40e 100755
+--- a/gui/gui.cpp
++++ b/gui/gui.cpp
+@@ -475,7 +475,14 @@ static void ors_command_read()
+ 			LOGINFO("Command cannot be performed, operation in progress.\n");
+ 			fclose(orsout);
+ 		} else {
+-			if (strlen(command) == 11 && strncmp(command, "dumpstrings", 11) == 0) {
++			if (strcmp(command, "j706f-stop-mtp") == 0) {
++				const bool stopped = access("/tmp/j706f-relocking", F_OK) == 0 &&
++					PartitionManager.Stop_MTP_Child();
++				if (stopped)
++					DataManager::SetValue(TW_IS_DECRYPTED, 0);
++				fputs(stopped ? "J706F_MTP_STOPPED\n" : "J706F_MTP_FAILED\n", orsout);
++				ors_command_done();
++			} else if (strlen(command) == 11 && strncmp(command, "dumpstrings", 11) == 0) {
+ 				gui_set_FILE(orsout);
+ 				PageManager::GetResources()->DumpStrings();
+ 				ors_command_done();
 diff --git a/mtp/ffs/MtpDevHandle.cpp b/mtp/ffs/MtpDevHandle.cpp
 index e22ba55..89a5b14 100644
 --- a/mtp/ffs/MtpDevHandle.cpp
@@ -423,7 +472,7 @@ index 4bc07cd..516bb81 100755
  	void				sendObjectAdded(MtpObjectHandle handle);
  	void				sendObjectRemoved(MtpObjectHandle handle);
 diff --git a/mtp/ffs/MtpStorage.cpp b/mtp/ffs/MtpStorage.cpp
-index 8c67b5b..441bdcc 100755
+index 8c67b5b..0705235 100755
 --- a/mtp/ffs/MtpStorage.cpp
 +++ b/mtp/ffs/MtpStorage.cpp
 @@ -98,6 +98,12 @@ int MtpStorage::getFileSystemType() const {
@@ -439,8 +488,30 @@ index 8c67b5b..441bdcc 100755
  	return MTP_STORAGE_READ_WRITE;
  }
 
+@@ -189,7 +195,11 @@ int MtpStorage::createDB() {
+ 		mtpstorageparent = getPath();
+ 		// root directory is special: handle 0, parent 0, and empty path
+ 		mtpmap[0] = new Tree(0, 0, "");
+-		if (use_mutex) {
++		// Internal media cannot change during the read-only session.
++		// An inotify watch here pins the CE directory past CloseSession.
++		if (strcmp(getPath(), "/sdcard") == 0) {
++				MTPI("J706F: internal MTP storage without inode watches\n");
++		} else if (use_mutex) {
+ 				sendEvents = true;
+ 				MTPD("inotify_init\n");
+ 				inotify_fd = inotify_init();
+@@ -324,7 +334,7 @@ int MtpStorage::readDir(const std::string& path, Tree* tree)
+ 		closedir(d);
+ 		// TODO: for refreshing dirs: remove entries that no longer exist (with their nodes)
+ 		tree->setAlreadyRead(true);
+-		addInotify(tree);
++		if (inotify_fd >= 0) addInotify(tree);
+ 		return 0;
+ }
+
 diff --git a/mtp/ffs/mtp_MtpServer.cpp b/mtp/ffs/mtp_MtpServer.cpp
-index ce890d1..2d0750a 100755
+index ce890d1..cc61f5c 100755
 --- a/mtp/ffs/mtp_MtpServer.cpp
 +++ b/mtp/ffs/mtp_MtpServer.cpp
 @@ -51,37 +51,18 @@ void twmtp_MtpServer::set_device_info() {
@@ -508,15 +579,19 @@ index ce890d1..2d0750a 100755
  	}
  }
 
-@@ -190,7 +173,7 @@ int twmtp_MtpServer::mtppipe_thread(void)
+@@ -190,8 +173,11 @@ int twmtp_MtpServer::mtppipe_thread(void)
  	int read_count;
  	struct mtpmsg mtp_message;
  	while (1) {
 -		read_count = ::read(mtp_read_pipe, &mtp_message, sizeof(mtp_message));
 +		read_count = TEMP_FAILURE_RETRY(::read(mtp_read_pipe, &mtp_message, sizeof(mtp_message)));
  		MTPD("read %i from mtppipe\n", read_count);
++		// The recovery parent closed its control pipe. This is a forked
++		// server: exit the process, including blocked USB and watch threads.
++		if (read_count == 0) _exit(0);
  		if (read_count == sizeof(mtp_message)) {
  			if (mtp_message.message_type == MTP_MESSAGE_ADD_STORAGE) {
+ 				MTPI("mtppipe add storage %i '%s'\n", mtp_message.storage_id, mtp_message.path);
 diff --git a/openrecoveryscript.cpp b/openrecoveryscript.cpp
 index c2ff0fe..546edc0 100755
 --- a/openrecoveryscript.cpp
@@ -846,10 +921,14 @@ index 184cb16..1ccb447 100755
  }
 
 diff --git a/partitionmanager.cpp b/partitionmanager.cpp
-index 2766b4c..f3ff733 100755
+index 2766b4c..16eefb8 100755
 --- a/partitionmanager.cpp
 +++ b/partitionmanager.cpp
-@@ -26,6 +26,7 @@
+@@ -23,9 +23,11 @@
+ #include <sys/vfs.h>
+ #include <unistd.h>
+ #include <map>
++#include <mutex>
  #include <vector>
  #include <dirent.h>
  #include <time.h>
@@ -857,7 +936,7 @@ index 2766b4c..f3ff733 100755
  #include <errno.h>
  #include <fcntl.h>
  #include <grp.h>
-@@ -62,6 +63,8 @@
+@@ -62,6 +64,8 @@
  #include "variables.h"
  #include "twcommon.h"
  #include "partitions.hpp"
@@ -866,7 +945,7 @@ index 2766b4c..f3ff733 100755
  #include "data.hpp"
  #include "startupArgs.hpp"
  #include "twrp-functions.hpp"
-@@ -130,6 +133,7 @@ std::string additional_fstab = "/etc/additional.fstab";
+@@ -130,6 +134,7 @@ std::string additional_fstab = "/etc/additional.fstab";
 
  TWPartitionManager::TWPartitionManager(void) {
  	mtp_was_enabled = false;
@@ -874,7 +953,7 @@ index 2766b4c..f3ff733 100755
  	mtp_write_fd = -1;
  	uevent_pfd.fd = -1;
  	stop_backup.set_value(0);
-@@ -263,7 +267,48 @@ void inline Process_Keymaster_Version(TWPartition *ven, bool Display_Error) {
+@@ -263,7 +268,48 @@ void inline Process_Keymaster_Version(TWPartition *ven, bool Display_Error) {
  	android::base::SetProperty(TW_KEYMASTER_VERSION_PROP, version.c_str());
  }
 
@@ -923,7 +1002,7 @@ index 2766b4c..f3ff733 100755
  	FILE *fstabFile;
  	char fstab_line[MAX_FSTAB_LINE_LENGTH];
  	bool parse_userdata = false;
-@@ -956,6 +1001,14 @@ bool TWPartitionManager::Backup_Partition(PartitionSettings *part_settings) {
+@@ -956,6 +1002,14 @@ bool TWPartitionManager::Backup_Partition(PartitionSettings *part_settings) {
  		if (!part_settings->adbbackup && part_settings->generate_digest) {
  			if (!twrpDigestDriver::Make_Digest(Full_Filename))
  				goto backup_error;
@@ -938,7 +1017,7 @@ index 2766b4c..f3ff733 100755
  		}
 
  		if (part_settings->Part->Has_SubPartition) {
-@@ -1068,7 +1121,7 @@ int TWPartitionManager::Cancel_Backup() {
+@@ -1068,7 +1122,7 @@ int TWPartitionManager::Cancel_Backup() {
 
  int TWPartitionManager::Run_Backup(bool adbbackup) {
  	PartitionSettings part_settings;
@@ -947,7 +1026,7 @@ index 2766b4c..f3ff733 100755
  	string Backup_Name, Backup_List, backup_path;
  	unsigned long long total_bytes = 0, free_space = 0;
  	TWPartition* storage = NULL;
-@@ -1095,11 +1148,10 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
+@@ -1095,11 +1149,10 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
  	if (!Mount_Current_Storage(true))
  		return false;
 
@@ -963,7 +1042,7 @@ index 2766b4c..f3ff733 100755
 
  	DataManager::GetValue(TW_BACKUPS_FOLDER_VAR, part_settings.Backup_Folder);
  	DataManager::GetValue(TW_BACKUP_NAME, Backup_Name);
-@@ -1181,7 +1233,7 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
+@@ -1181,7 +1234,7 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
  		disable_free_space_check = true;
 
  	if (!disable_free_space_check) {
@@ -972,7 +1051,7 @@ index 2766b4c..f3ff733 100755
  			// We require an extra 32MB just in case
  			gui_err("no_space=Not enough free space on storage.");
  			return false;
-@@ -1205,13 +1257,22 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
+@@ -1205,13 +1258,22 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
  		}
  	}
 
@@ -996,7 +1075,7 @@ index 2766b4c..f3ff733 100755
  		backup_path = Backup_List.substr(start_pos, end_pos - start_pos);
  		part_settings.Part = Find_Partition_By_Path(backup_path);
  		if (part_settings.Part != NULL) {
-@@ -1224,6 +1285,11 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
+@@ -1224,6 +1286,11 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
  		end_pos = Backup_List.find(";", start_pos);
  	}
 
@@ -1008,7 +1087,7 @@ index 2766b4c..f3ff733 100755
  	// Average BPS
  	if (part_settings.img_time == 0)
  		part_settings.img_time = 1;
-@@ -1346,9 +1412,25 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
+@@ -1346,9 +1413,25 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
  	gui_msg("restore_started=[RESTORE STARTED]");
  	gui_msg(Msg("restore_folder=Restore folder: '{1}'")(Restore_Name));
 
@@ -1036,7 +1115,7 @@ index 2766b4c..f3ff733 100755
  	DataManager::GetValue(TW_SKIP_DIGEST_CHECK_VAR, check_digest);
  	if (check_digest > 0) {
  		// Check Digest files first before restoring to ensure that all of them match before starting a restore
-@@ -1359,6 +1441,33 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
+@@ -1359,6 +1442,33 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
  	}
  	gui_msg("calc_restore=Calculating restore details...");
  	DataManager::GetValue("tw_restore_selected", Restore_List);
@@ -1070,7 +1149,7 @@ index 2766b4c..f3ff733 100755
 
  	if (!Restore_List.empty()) {
  		end_pos = Restore_List.find(";", start_pos);
-@@ -1372,12 +1481,28 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
+@@ -1372,12 +1482,28 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
  				}
 
  				string Full_Filename = part_settings.Backup_Folder + "/" + part_settings.Part->Backup_FileName;
@@ -1100,7 +1179,7 @@ index 2766b4c..f3ff733 100755
  					return false;
  				part_settings.partition_count++;
  				part_settings.total_restore_size += part_settings.Part->Get_Restore_Size(&part_settings);
-@@ -1576,6 +1701,12 @@ int TWPartitionManager::Wipe_By_Path(string Path) {
+@@ -1576,6 +1702,12 @@ int TWPartitionManager::Wipe_By_Path(string Path) {
  	bool found = false;
  	string Local_Path = TWFunc::Get_Root_Path(Path);
 
@@ -1113,7 +1192,7 @@ index 2766b4c..f3ff733 100755
  	if (Local_Path == "/system")
  		Local_Path = Get_Android_Root_Path();
  	if (Path == "/cache") {
-@@ -1621,6 +1752,12 @@ int TWPartitionManager::Wipe_By_Path(string Path, string New_File_System) {
+@@ -1621,6 +1753,12 @@ int TWPartitionManager::Wipe_By_Path(string Path, string New_File_System) {
  	bool found = false;
  	string Local_Path = TWFunc::Get_Root_Path(Path);
 
@@ -1126,7 +1205,7 @@ index 2766b4c..f3ff733 100755
  	// Iterate through all partitions
  	for (iter = Partitions.begin(); iter != Partitions.end(); iter++) {
  		if ((*iter)->Mount_Point == Local_Path || (!(*iter)->Symlink_Mount_Point.empty() && (*iter)->Symlink_Mount_Point == Local_Path)) {
-@@ -1641,29 +1778,17 @@ int TWPartitionManager::Wipe_By_Path(string Path, string New_File_System) {
+@@ -1641,29 +1779,18 @@ int TWPartitionManager::Wipe_By_Path(string Path, string New_File_System) {
  }
 
  int TWPartitionManager::Factory_Reset(void) {
@@ -1157,6 +1236,7 @@ index 2766b4c..f3ff733 100755
 -	TWFunc::check_and_run_script("/system/bin/factoryreset.sh", "Factory Reset Script");
 -	return ret;
 +	std::string err;
++	if (!Stop_MTP_Child()) return false;
 +	if (!j706f::controlledFactoryReset(&err)) {
 +		LOGERR("J706F: controlled factory reset failed: %s\n", err.c_str());
 +		return false;
@@ -1166,7 +1246,7 @@ index 2766b4c..f3ff733 100755
  }
 
  int TWPartitionManager::Wipe_Dalvik_Cache(void) {
-@@ -1760,32 +1885,17 @@ int TWPartitionManager::Wipe_Android_Secure(void) {
+@@ -1760,32 +1887,18 @@ int TWPartitionManager::Wipe_Android_Secure(void) {
  }
 
  int TWPartitionManager::Format_Data(void) {
@@ -1199,6 +1279,7 @@ index 2766b4c..f3ff733 100755
  	}
 -	return false;
 +	std::string err;
++	if (!Stop_MTP_Child()) return false;
 +	if (!j706f::controlledFormatData(&err)) {
 +		LOGERR("J706F: controlled format data failed: %s\n", err.c_str());
 +		return false;
@@ -1208,7 +1289,7 @@ index 2766b4c..f3ff733 100755
  }
 
  int TWPartitionManager::Wipe_Media_From_Data(void) {
-@@ -2221,7 +2331,12 @@ int TWPartitionManager::Decrypt_Device(string Password, int user_id) {
+@@ -2221,7 +2334,12 @@ int TWPartitionManager::Decrypt_Device(string Password, int user_id) {
  	}
  	return 0;
  #else
@@ -1222,7 +1303,7 @@ index 2766b4c..f3ff733 100755
  	return -1;
  #endif
  	return 1;
-@@ -2769,33 +2884,57 @@ TWPartition *TWPartitionManager::Get_Default_Storage_Partition()
+@@ -2769,39 +2887,79 @@ TWPartition *TWPartitionManager::Get_Default_Storage_Partition()
  	return res;
  }
 
@@ -1255,17 +1336,24 @@ index 2766b4c..f3ff733 100755
 +	return false;
 +}
 +
++static std::recursive_mutex j706fMtpMutex;
++static constexpr char kMtpActive[] = "/tmp/j706f-mtp-active";
++static constexpr char kRelocking[] = "/tmp/j706f-relocking";
++
  bool TWPartitionManager::Enable_MTP(void) {
  #ifdef TW_HAS_MTP
 -	if (mtppid) {
 -		gui_err("mtp_already_enabled=MTP already enabled");
 -		return true;
++	std::lock_guard<std::recursive_mutex> lock(j706fMtpMutex);
++	if (access(kRelocking, F_OK) == 0 || errno != ENOENT) return false;
 +	if (mtppid > 0) {
 +		const pid_t child = TEMP_FAILURE_RETRY(waitpid(mtppid, nullptr, WNOHANG));
 +		if (child == 0)
 +			return SetJ706FUsbConfig("mtp,adb");
 +		if (child < 0 && errno != ECHILD) return false;
 +		// A failed child must not permanently block a later enable.
++		rmdir(kMtpActive);
 +		mtppid = 0;
 +		if (mtp_write_fd >= 0) close(mtp_write_fd);
 +		mtp_write_fd = -1;
@@ -1299,19 +1387,45 @@ index 2766b4c..f3ff733 100755
  	}
  	/* To enable MTP debug, use the twrp command line feature:
  	 * twrp set tw_mtp_debug 1
-@@ -2811,6 +2950,7 @@ bool TWPartitionManager::Enable_MTP(void) {
+ 	 */
+ 	twrpMtp *mtp = new twrpMtp(DataManager::GetIntValue("tw_mtp_debug"));
+-	mtppid = mtp->forkserver(mtppipe);
++	// Publish before the fork and recheck the lock request. Only the
++	// recovery parent may shut down and reap its own child.
++	if (mkdir(kMtpActive, 0700) != 0) {
++		close(mtppipe[0]);
++		close(mtppipe[1]);
++		SetJ706FUsbConfig("adb");
++		return false;
++	}
++	if (access(kRelocking, F_OK) != 0 && errno == ENOENT)
++		mtppid = mtp->forkserver(mtppipe);
+ 	if (mtppid) {
+ 		close(mtppipe[0]); // Host closes read side
+ 		mtp_write_fd = mtppipe[1];
+@@ -2811,6 +2969,8 @@ bool TWPartitionManager::Enable_MTP(void) {
  	} else {
  		close(mtppipe[0]);
  		close(mtppipe[1]);
++		rmdir(kMtpActive);
 +		SetJ706FUsbConfig("adb");
  		gui_err("mtp_fail=Failed to enable MTP");
  		return false;
  	}
-@@ -2832,45 +2972,47 @@ void TWPartitionManager::Add_All_MTP_Storage(void) {
+@@ -2822,6 +2982,7 @@ bool TWPartitionManager::Enable_MTP(void) {
+ }
+
+ void TWPartitionManager::Add_All_MTP_Storage(void) {
++	std::lock_guard<std::recursive_mutex> lock(j706fMtpMutex);
+ #ifdef TW_HAS_MTP
+ 	std::vector<TWPartition*>::iterator iter;
+
+@@ -2832,45 +2993,59 @@ void TWPartitionManager::Add_All_MTP_Storage(void) {
  		if ((*iter)->Is_Storage && (*iter)->Is_Present && (*iter)->Mount(false))
  			Add_Remove_MTP_Storage((*iter), MTP_MESSAGE_ADD_STORAGE);
  	}
-+	if (DataManager::GetIntValue(TW_IS_DECRYPTED) && j706f::isReadOnlyInternalMedia() && mtp_write_fd >= 0) {
++	if (access(kRelocking, F_OK) != 0 && errno == ENOENT &&
++	    DataManager::GetIntValue(TW_IS_DECRYPTED) && j706f::isReadOnlyInternalMedia() && mtp_write_fd >= 0) {
 +		struct mtpmsg mtp_message{};
 +		mtp_message.message_type = MTP_MESSAGE_ADD_STORAGE;
 +		mtp_message.storage_id = 65539;
@@ -1332,9 +1446,9 @@ index 2766b4c..f3ff733 100755
  #endif
  }
 
- bool TWPartitionManager::Disable_MTP(void) {
+-bool TWPartitionManager::Disable_MTP(void) {
 -	char old_value[PROPERTY_VALUE_MAX];
- 	property_set("sys.usb.ffs.mtp.ready", "0");
+-	property_set("sys.usb.ffs.mtp.ready", "0");
 -	property_get("sys.usb.config", old_value, "");
 -	if (strcmp(old_value, "adb") != 0) {
 -		char vendor[PROPERTY_VALUE_MAX];
@@ -1348,21 +1462,28 @@ index 2766b4c..f3ff733 100755
 -		TWFunc::write_to_file("/sys/class/android_usb/android0/idProduct", productstr);
 -		usleep(2000);
 -	}
-+	const bool configured = SetJ706FUsbConfig("adb");
++bool TWPartitionManager::Stop_MTP_Child(void) {
++	std::lock_guard<std::recursive_mutex> lock(j706fMtpMutex);
  #ifdef TW_HAS_MTP
 -	if (mtppid) {
 -		LOGINFO("Disabling MTP\n");
 -		int status;
 -		kill(mtppid, SIGKILL);
++	if (mtp_write_fd >= 0) close(mtp_write_fd);
++	mtp_write_fd = -1;
 +	if (mtppid > 0) {
-+		// Wait only for the MTP child, never an unrelated updater.
 +		const pid_t child = mtppid;
-+		pid_t reaped = TEMP_FAILURE_RETRY(waitpid(child, nullptr, WNOHANG));
-+		if (reaped == 0) {
-+			if (kill(child, SIGKILL) != 0 && errno != ESRCH) return false;
-+			reaped = TEMP_FAILURE_RETRY(waitpid(child, nullptr, 0));
++		for (int attempt = 0; ; ++attempt) {
++			const pid_t done = TEMP_FAILURE_RETRY(waitpid(child, nullptr, WNOHANG));
++			if (done == child || (done < 0 && errno == ECHILD)) break;
++			if (done < 0 || attempt == 100) {
++				LOGERR("J706F: MTP child shutdown unconfirmed\n");
++				return false;
++			}
++			// Fall back only for our still-running child, never a PID from a file.
++			if (attempt == 50 && kill(child, SIGKILL) != 0 && errno != ESRCH) return false;
++			usleep(20000);
 +		}
-+		if (reaped < 0 && errno != ECHILD) return false;
  		mtppid = 0;
 -		// We don't care about the exit value, but this prevents a zombie process
 -		waitpid(mtppid, &status, 0);
@@ -1372,17 +1493,31 @@ index 2766b4c..f3ff733 100755
 -#endif
 -	property_set("sys.usb.config", "adb");
 -#ifdef TW_HAS_MTP
-+	if (mtp_write_fd >= 0) close(mtp_write_fd);
-+	mtp_write_fd = -1;
++	if (rmdir(kMtpActive) != 0 && errno != ENOENT) return false;
  	DataManager::SetValue("tw_mtp_enabled", 0);
 -	return true;
  #endif
 -	return false;
-+	return configured;
++	return true;
++}
++
++bool TWPartitionManager::Disable_MTP(void) {
++	std::lock_guard<std::recursive_mutex> lock(j706fMtpMutex);
++	if (!Stop_MTP_Child()) return false;
++	property_set("sys.usb.ffs.mtp.ready", "0");
++	return SetJ706FUsbConfig("adb");
  }
 
  TWPartition* TWPartitionManager::Find_Partition_By_MTP_Storage_ID(unsigned int Storage_ID) {
-@@ -2996,84 +3138,53 @@ bool TWPartitionManager::Remove_MTP_Storage(unsigned int Storage_ID) {
+@@ -2884,6 +3059,7 @@ TWPartition* TWPartitionManager::Find_Partition_By_MTP_Storage_ID(unsigned int S
+ }
+
+ bool TWPartitionManager::Add_Remove_MTP_Storage(TWPartition* Part, int message_type) {
++	std::lock_guard<std::recursive_mutex> lock(j706fMtpMutex);
+ #ifdef TW_HAS_MTP
+ 	struct mtpmsg mtp_message;
+
+@@ -2996,84 +3172,53 @@ bool TWPartitionManager::Remove_MTP_Storage(unsigned int Storage_ID) {
  }
 
  bool TWPartitionManager::Flash_Image(string& path, string& filename) {
@@ -1503,7 +1638,7 @@ index 2766b4c..f3ff733 100755
  	gui_highlight("flash_done=IMAGE FLASH COMPLETED]");
  	return true;
  }
-@@ -3292,37 +3403,42 @@ void TWPartitionManager::Override_Active_Slot(const string& Slot) {
+@@ -3292,37 +3437,42 @@ void TWPartitionManager::Override_Active_Slot(const string& Slot) {
  	PartitionManager.Update_System_Details();
  }
 
@@ -1551,7 +1686,7 @@ index 2766b4c..f3ff733 100755
  }
  string TWPartitionManager::Get_Active_Slot_Suffix() {
  	if (Active_Slot_Display == "A")
-@@ -3648,12 +3764,14 @@ void TWPartitionManager::Setup_Super_Partition() {
+@@ -3648,12 +3798,14 @@ void TWPartitionManager::Setup_Super_Partition() {
  		list_size--;
  	}
  	superPartition->Backup_Display_Name += ")";
@@ -1567,7 +1702,7 @@ index 2766b4c..f3ff733 100755
  	Add_Partition(superPartition);
  	PartitionManager.Output_Partition(superPartition);
  }
-@@ -3703,28 +3821,8 @@ bool TWPartitionManager::Recreate_Logs_Dir() {
+@@ -3703,28 +3855,8 @@ bool TWPartitionManager::Recreate_Logs_Dir() {
  }
 
  void TWPartitionManager::Unlock_Block_Partitions() {
@@ -1599,10 +1734,18 @@ index 2766b4c..f3ff733 100755
 
  bool TWPartitionManager::Unmap_Super_Devices() {
 diff --git a/partitions.hpp b/partitions.hpp
-index 843dfe5..8f19130 100755
+index 843dfe5..89eee56 100755
 --- a/partitions.hpp
 +++ b/partitions.hpp
-@@ -385,7 +385,7 @@ public:
+@@ -367,6 +367,7 @@ public:
+ 	void Get_Partition_List(string ListType, std::vector<PartitionList> *Partition_List);
+ 	int Fstab_Processed();                                                    // Indicates if the fstab has been processed or not
+ 	void Output_Storage_Fstab();                                              // Creates a /cache/recovery/storage.fstab file with a list of all potential storage locations for app use
++	bool Stop_MTP_Child();  // Release storage watches without interrupting the ADB caller.
+ 	bool Enable_MTP();                                                        // Enables MTP
+ 	void Add_All_MTP_Storage();                                               // Adds all storage objects for MTP
+ 	bool Disable_MTP();                                                       // Disables MTP
+@@ -385,7 +386,7 @@ public:
  	bool Restore_Partition(struct PartitionSettings *part_settings);          // Restore the partitions based on type
  	TWAtomicInt stop_backup;
  	void Override_Active_Slot(const string& Slot);                            // Override the active slot for repacking
@@ -1611,8 +1754,22 @@ index 843dfe5..8f19130 100755
  	string Get_Active_Slot_Suffix();                                          // Returns active slot _a or _b
  	string Get_Active_Slot_Display();                                         // Returns active slot A or B for display purposes
  	string Get_Android_Root_Path();                                           // Returns path of ANDROID_ROOT environment variable
+diff --git a/prebuilt/Android.mk b/prebuilt/Android.mk
+index 3197ec1..2990b0f 100755
+--- a/prebuilt/Android.mk
++++ b/prebuilt/Android.mk
+@@ -280,9 +280,6 @@ ifneq ($(filter $(TW_INCLUDE_CRYPTO) $(TW_SUPPORT_INPUT_AIDL_HAPTICS), true),)
+ endif
+ ifeq ($(AB_OTA_UPDATER), true)
+     RECOVERY_BINARY_SOURCE_FILES += $(TARGET_RECOVERY_ROOT_OUT)/system/bin/update_engine_sideload
+-    RECOVERY_BINARY_SOURCE_FILES += $(TARGET_OUT_VENDOR_EXECUTABLES)/hw/android.hardware.boot@1.0-service
+-    RECOVERY_BINARY_SOURCE_FILES += $(TARGET_OUT_VENDOR_EXECUTABLES)/hw/android.hardware.boot@1.1-service
+-    RECOVERY_BINARY_SOURCE_FILES += $(TARGET_OUT_VENDOR_EXECUTABLES)/hw/android.hardware.boot@1.2-service
+ endif
+ ifeq ($(PRODUCT_USE_DYNAMIC_PARTITIONS),true)
+     ifeq ($(TW_ENABLE_ALL_PARTITION_TOOLS),true)
 diff --git a/twrp-functions.cpp b/twrp-functions.cpp
-index 1a404c6..961fcca 100644
+index 1a404c6..b2bed43 100644
 --- a/twrp-functions.cpp
 +++ b/twrp-functions.cpp
 @@ -52,6 +52,7 @@
@@ -1623,11 +1780,12 @@ index 1a404c6..961fcca 100644
  #include "variables.h"
  #include "bootloader_message/include/bootloader_message/bootloader_message.h"
  #include "cutils/properties.h"
-@@ -612,6 +613,7 @@ void TWFunc::Update_Intent_File(string Intent) {
+@@ -612,6 +613,8 @@ void TWFunc::Update_Intent_File(string Intent) {
  // reboot: Reboot the system. Return -1 on error, no return on success
  int TWFunc::tw_reboot(RebootCommand command)
  {
-+	j706f::lockReadOnlyData();
++	if (!PartitionManager.Stop_MTP_Child() || !j706f::lockReadOnlyDataStrict())
++		LOGERR("J706F: incomplete data session cleanup before reboot\n");
  	DataManager::Flush();
  	Update_Log_File();
 
