@@ -37,6 +37,8 @@ RELEASES = {
     'v1.1.1': ReleaseFeatures(has_thermal=True, has_korean=True, has_v1_1_ota_and_media=True),
     'v1.1.2': ReleaseFeatures(has_thermal=True, has_korean=True, has_v1_1_ota_and_media=True,
                               has_guarded_activation=True),
+    'v1.1.3': ReleaseFeatures(has_thermal=True, has_korean=True, has_v1_1_ota_and_media=True,
+                              has_guarded_activation=True),
 }
 
 
@@ -388,6 +390,21 @@ def check_ramdisk(files, version, scratch):
                 "missing controlled A/B OTA policy")
     if features.has_guarded_activation:
         check_ota_activation(files)
+    if version == 'v1.1.3':
+        for marker in (b'J706F: unverified S630601 firmware or retained AVB chain',
+                       b'J706F: retained OTA partitions changed or unlocked'):
+            require(marker in recovery, 'missing stock-dependent OTA guard')
+        for marker in (b'J706F: refusing physical partition unlock',
+                       b'J706F: OTA envelope changed before installation',
+                       b'J706F: refusing mismatched OTA manifest before writes',
+                       b'J706F: verified partitions do not match OTA plan'):
+            require(marker in files['system/bin/update_engine_sideload'],
+                    'missing sideload plan verification')
+        # Short XML keys such as fqname can be inlined as ARM instructions.
+        # Check the HIDL interface names and instance suffix in the profile ELF.
+        for marker in (b'IKeymasterDevice', b'IGatekeeper', b'/default', b'interface'):
+            require(marker in files['system/bin/j706f-profile'],
+                    'missing VINTF profile marker ' + marker.decode())
     check_dependencies(files, scratch, tools, extra_paths)
 
 
@@ -430,7 +447,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=RELEASES, default='v1.1.2')
+    parser.add_argument('--version', choices=RELEASES, default='v1.1.3')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:

@@ -1,3 +1,15 @@
+diff --git a/Android.bp b/Android.bp
+index d74e78f..b3f3f3f 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -194,6 +194,7 @@ cc_defaults {
+
+ cc_library_static {
+     name: "libpayload_consumer",
++    include_dirs: ["device/lenovo/J706F/bootctrl"],
+     defaults: [
+         "ue_defaults",
+         "libpayload_consumer_exports",
 diff --git a/aosp/sideload_main.cc b/aosp/sideload_main.cc
 index 97d5a62..bb104d8 100644
 --- a/aosp/sideload_main.cc
@@ -12,6 +24,42 @@ index 97d5a62..bb104d8 100644
  }
 
  }  // namespace
+diff --git a/common/utils.cc b/common/utils.cc
+index baac7dc..fe6bc3e 100644
+--- a/common/utils.cc
++++ b/common/utils.cc
+@@ -30,6 +30,9 @@
+ #include <sys/resource.h>
+ #include <sys/sendfile.h>
+ #include <sys/stat.h>
++#ifdef __ANDROID_RECOVERY__
++#include <sys/sysmacros.h>
++#endif
+ #include <sys/types.h>
+ #include <time.h>
+ #include <unistd.h>
+@@ -539,6 +542,21 @@ bool SetBlockDeviceReadOnly(const string& device, bool read_only) {
+   if (rc == 0 && read_only_flag == expected_flag)
+     return true;
+
++#ifdef __ANDROID_RECOVERY__
++  // Only the parent guard may unlock physical partitions. Permit verity
++  // setup on device-mapper volumes, identified by the opened device.
++  if (!read_only) {
++    struct stat st {};
++    if (rc || fstat(fd, &st) || !S_ISBLK(st.st_mode) ||
++        access(base::StringPrintf("/sys/dev/block/%u:%u/dm/name",
++                                  static_cast<unsigned>(major(st.st_rdev)),
++                                  static_cast<unsigned>(minor(st.st_rdev))).c_str(),
++               F_OK)) {
++      LOG(ERROR) << "J706F: refusing physical partition unlock";
++      return false;
++    }
++  }
++#endif
+   rc = ioctl(fd, BLKROSET, &expected_flag);
+   if (rc != 0) {
+     PLOG(ERROR) << "Marking block device " << device
 diff --git a/download_action.cc b/download_action.cc
 index 62a8423..fa0f152 100644
 --- a/download_action.cc
@@ -32,30 +80,113 @@ index 62a8423..fa0f152 100644
    }
 
    StartDownloading();
+diff --git a/payload_consumer/delta_performer.cc b/payload_consumer/delta_performer.cc
+index 884b8cc..81ef429 100644
+--- a/payload_consumer/delta_performer.cc
++++ b/payload_consumer/delta_performer.cc
+@@ -16,6 +16,11 @@
+
+ #include "update_engine/payload_consumer/delta_performer.h"
+
++#ifdef __ANDROID_RECOVERY__
++#include <cstdlib>
++#include "OtaProfiles.h"
++#endif
++
+ #include <errno.h>
+ #include <linux/fs.h>
+
+@@ -383,6 +388,21 @@ MetadataParseResult DeltaPerformer::ParsePayloadMetadata(
+     *error = ErrorCode::kSuccess;
+   }
+
++#ifdef __ANDROID_RECOVERY__
++  // The installer and engine open the ZIP separately. Bind both hashes to
++  // the parent's verified envelope before processing any manifest operation.
++  brillo::Blob approved_metadata;
++  const char* hashes = std::getenv("J706F_OTA_HASHES");
++  if (!hashes || payload_->hash.size() != 32 ||
++      !HashCalculator::RawHashOfBytes(payload.data(), metadata_size_, &approved_metadata) ||
++      brillo::data_encoding::Base64Encode(approved_metadata) + ":" +
++          brillo::data_encoding::Base64Encode(payload_->hash) != hashes) {
++    LOG(ERROR) << "J706F: OTA envelope changed before installation";
++    *error = ErrorCode::kDownloadManifestParseError;
++    return MetadataParseResult::kError;
++  }
++#endif
++
+   // The payload metadata is deemed valid, it's safe to parse the protobuf.
+   if (!payload_metadata_.GetManifest(payload, &manifest_)) {
+     LOG(WARNING) << "Unable to parse manifest in update file.";
+@@ -629,6 +649,31 @@ bool DeltaPerformer::IsManifestValid() {
+ }
+
+ bool DeltaPerformer::ParseManifestPartitions(ErrorCode* error) {
++#ifdef __ANDROID_RECOVERY__
++  // Before PreparePartitionsForUpdate writes super metadata, compare the
++  // protobuf actually consumed by update_engine with recovery's exact plan.
++  j706f::OtaPlan approved;
++  for (const auto& part : manifest_.partitions()) {
++    if (part.has_old_partition_info() || !part.has_new_partition_info()) {
++      *error = ErrorCode::kDownloadManifestParseError;
++      return false;
++    }
++    const auto& info = part.new_partition_info();
++    approved.push_back({part.partition_name(), info.size(), info.hash()});
++  }
++  if (manifest_.partial_update() || manifest_.minor_version() ||
++      install_plan_->is_rollback || install_plan_->powerwash_required ||
++      !install_plan_->switch_slot_on_reboot ||
++      install_plan_->source_slot != boot_control_->GetCurrentSlot() ||
++      install_plan_->source_slot > 1 ||
++      install_plan_->target_slot != 1 - install_plan_->source_slot ||
++      !j706f::matchesOtaPlan(approved, install_plan_->target_slot,
++                            std::getenv("J706F_OTA_PLAN"))) {
++    LOG(ERROR) << "J706F: refusing mismatched OTA manifest before writes";
++    *error = ErrorCode::kDownloadManifestParseError;
++    return false;
++  }
++#endif
+   partitions_.clear();
+   for (const PartitionUpdate& partition : manifest_.partitions()) {
+     partitions_.push_back(partition);
 diff --git a/payload_consumer/postinstall_runner_action.cc b/payload_consumer/postinstall_runner_action.cc
-index 051ccbf..dfe5725 100644
+index 051ccbf..3ca1cc4 100644
 --- a/payload_consumer/postinstall_runner_action.cc
 +++ b/payload_consumer/postinstall_runner_action.cc
-@@ -71,6 +71,18 @@ void PostinstallRunnerAction::PerformAction() {
+@@ -16,6 +16,11 @@
+
+ #include "update_engine/payload_consumer/postinstall_runner_action.h"
+
++#ifdef __ANDROID_RECOVERY__
++#include <cstdlib>
++#include "OtaProfiles.h"
++#endif
++
+ #include <fcntl.h>
+ #include <signal.h>
+ #include <stdlib.h>
+@@ -71,6 +76,19 @@ void PostinstallRunnerAction::PerformAction() {
    CHECK(HasInputObject());
    CHECK(boot_control_);
    install_plan_ = GetInputObject();
-+  if (constants::kIsRecovery) {
-+    // Never accept a skipped/empty verification as a full J706F reinstall.
-+    if (install_plan_.partitions.size() != 9 || install_plan_.is_rollback ||
-+        install_plan_.powerwash_required) {
-+      return CompletePostinstall(ErrorCode::kFilesystemVerifierError);
-+    }
-+    for (const auto& part : install_plan_.partitions) {
-+      if (!part.target_size || part.target_hash.size() != 32) {
-+        return CompletePostinstall(ErrorCode::kFilesystemVerifierError);
-+      }
-+    }
++#ifdef __ANDROID_RECOVERY__
++  j706f::OtaPlan verified;
++  for (const auto& part : install_plan_.partitions) {
++    verified.push_back({part.name, part.target_size,
++                        std::string(part.target_hash.begin(), part.target_hash.end())});
 +  }
++  if (install_plan_.is_rollback || install_plan_.powerwash_required ||
++      !j706f::matchesOtaPlan(verified, install_plan_.target_slot,
++                            std::getenv("J706F_OTA_PLAN"))) {
++    LOG(ERROR) << "J706F: verified partitions do not match OTA plan";
++    return CompletePostinstall(ErrorCode::kFilesystemVerifierError);
++  }
++#endif
 
    auto dynamic_control = boot_control_->GetDynamicPartitionControl();
    CHECK(dynamic_control);
-@@ -369,8 +381,11 @@ void PostinstallRunnerAction::CompletePostinstall(ErrorCode error_code) {
+@@ -369,8 +387,11 @@ void PostinstallRunnerAction::CompletePostinstall(ErrorCode error_code) {
    if (error_code == ErrorCode::kSuccess) {
      if (install_plan_.switch_slot_on_reboot) {
        if (!boot_control_->GetDynamicPartitionControl()->FinishUpdate(

@@ -3,6 +3,7 @@
 // Pure C++17 + POSIX, host-testable with mocked block/ioctl operations.
 
 #include "RecoveryPolicy.h"
+#include "OtaProfiles.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -12,9 +13,7 @@
 namespace j706f {
 
 inline bool isAllowedOtaPartition(const std::string& name) {
-    return name == "boot" || name == "recovery" || name == "dtbo" ||
-           name == "vbmeta" || name == "vbmeta_system" || name == "system" ||
-           name == "system_ext" || name == "vendor" || name == "product";
+    return otaPartitionBit(name) != 0;
 }
 
 inline bool isLogicalOtaPartition(const std::string& name) {
@@ -71,148 +70,104 @@ inline bool skipField(const uint8_t* data, size_t len, size_t& pos,
     return false;
 }
 
-inline bool validPartitionName(const std::string& name) {
-    if (name.empty()) return false;
-    for (char c : name) {
-        const unsigned char ch = static_cast<unsigned char>(c);
-        if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
-              ch == '_')) {
-            return false;
-        }
-    }
+inline bool readBytes(const uint8_t* data, size_t len, size_t& pos, size_t& size) {
+    uint64_t n = 0;
+    if (!readVarint(data, len, pos, n) || !n || n > len - pos) return false;
+    size = static_cast<size_t>(n);
     return true;
 }
 
-inline bool parsePartitionUpdate(const uint8_t* data, size_t len,
-                                 std::string& nameOut) {
+inline bool parseTargetInfo(const uint8_t* data, size_t len, OtaTarget& part) {
     size_t pos = 0;
-    bool foundName = false;
-    std::string name;
     while (pos < len) {
         uint64_t tag = 0;
         if (!readVarint(data, len, pos, tag)) return false;
-        const uint64_t field = tag >> 3;
-        const uint64_t wire = tag & 7;
-        if (field == 0 || field > 0x1fffffffULL) return false;
-        if (wire == 3 || wire == 4 || wire == 6 || wire == 7) return false;
-        if (field == 1) {
-            if (wire != 2) return false;
-            uint64_t nameLen = 0;
-            if (!readVarint(data, len, pos, nameLen)) return false;
-            if (nameLen == 0 ||
-                nameLen > static_cast<uint64_t>(len - pos)) {
-                return false;
-            }
-            const std::string candidate(
-                reinterpret_cast<const char*>(data + pos),
-                static_cast<size_t>(nameLen));
-            if (!validPartitionName(candidate) || foundName) return false;
-            name = candidate;
-            foundName = true;
-            pos += static_cast<size_t>(nameLen);
+        if (tag == 8 && !part.size) {
+            if (!readVarint(data, len, pos, part.size) || !part.size) return false;
+        } else if (tag == 18 && part.hash.empty()) {
+            size_t size = 0;
+            if (!readBytes(data, len, pos, size) || size != 32) return false;
+            part.hash.assign(reinterpret_cast<const char*>(data + pos), size);
+            pos += size;
         } else {
-            if (!skipField(data, len, pos, wire)) return false;
+            return false;
         }
     }
-    if (!foundName) return false;
-    nameOut = std::move(name);
-    return true;
+    return part.size && part.hash.size() == 32;
+}
+
+inline bool parsePartitionUpdate(const uint8_t* data, size_t len, OtaTarget& part) {
+    size_t pos = 0;
+    while (pos < len) {
+        uint64_t tag = 0;
+        if (!readVarint(data, len, pos, tag) || tag < 8 || tag > UINT32_MAX) return false;
+        const uint64_t field = tag >> 3;
+        const uint64_t wire = tag & 7;
+        if (field == 1 || field == 7) {
+            size_t size = 0;
+            if (wire != 2 || !readBytes(data, len, pos, size)) return false;
+            if (field == 1) {
+                if (!part.name.empty() || size > 32) return false;
+                part.name.assign(reinterpret_cast<const char*>(data + pos), size);
+                if (!isAllowedOtaPartition(part.name)) return false;
+            } else if (part.size || !parseTargetInfo(data + pos, size, part)) {
+                return false;
+            }
+            pos += size;
+        } else if (field == 6 || !skipField(data, len, pos, wire)) {
+            // old_partition_info would make this a delta update.
+            return false;
+        }
+    }
+    return !part.name.empty() && part.size && part.hash.size() == 32;
 }
 
 }  // namespace ota_policy_detail
 
-inline bool parseCrAuManifestPartitions(const uint8_t* data, size_t len,
-                                        std::vector<std::string>& outNames) {
-    outNames.clear();
-    if (!data || len == 0) return false;
+inline bool parseCrAuManifestPartitions(const uint8_t* data, size_t len, OtaPlan& out) {
+    out.clear();
+    if (!data || !len) return false;
     using namespace ota_policy_detail;
-    std::vector<std::string> names;
+    OtaPlan plan;
     size_t pos = 0;
     while (pos < len) {
         uint64_t tag = 0;
-        if (!readVarint(data, len, pos, tag)) {
-            outNames.clear();
-            return false;
-        }
+        if (!readVarint(data, len, pos, tag) || tag < 8 || tag > UINT32_MAX) return false;
         const uint64_t field = tag >> 3;
         const uint64_t wire = tag & 7;
-        if (field == 0 || field > 0x1fffffffULL ||
-            wire == 3 || wire == 4 || wire == 6 || wire == 7) {
-            outNames.clear();
+        if (field == 13) {
+            size_t size = 0;
+            if (plan.size() >= 9 || wire != 2 || !readBytes(data, len, pos, size))
+                return false;
+            OtaTarget target;
+            if (!parsePartitionUpdate(data + pos, size, target)) return false;
+            plan.push_back(std::move(target));
+            pos += size;
+        } else if (field == 12 || field == 16) {
+            // Never let partial_update synthesize extra writes behind the allowlist.
+            uint64_t value = 0;
+            if (wire || !readVarint(data, len, pos, value) || value) return false;
+        } else if (!skipField(data, len, pos, wire)) {
             return false;
         }
-        if (field == 13) {
-            if (wire != 2) {
-                outNames.clear();
-                return false;
-            }
-            uint64_t partLen = 0;
-            if (!readVarint(data, len, pos, partLen) || partLen == 0 ||
-                partLen > static_cast<uint64_t>(len - pos)) {
-                outNames.clear();
-                return false;
-            }
-            std::string name;
-            if (!parsePartitionUpdate(data + pos, static_cast<size_t>(partLen),
-                                      name)) {
-                outNames.clear();
-                return false;
-            }
-            if (!isAllowedOtaPartition(name)) {
-                outNames.clear();
-                return false;
-            }
-            for (const std::string& existing : names) {
-                if (existing == name) {
-                    outNames.clear();
-                    return false;
-                }
-            }
-            names.push_back(std::move(name));
-            pos += static_cast<size_t>(partLen);
-        } else {
-            if (!skipField(data, len, pos, wire)) {
-                outNames.clear();
-                return false;
-            }
-        }
     }
-    if (names.empty()) return false;
-    outNames = std::move(names);
+    if (verifiedOtaProfile(plan) == OtaProfile::kInvalid) return false;
+    out = std::move(plan);
     return true;
 }
 
 inline std::vector<std::string> otaUnlockDeviceList(
     const std::string& activeSlot,
     const std::vector<std::string>& partitions) {
-    std::vector<std::string> devices;
-    if (partitions.empty()) return devices;
-    const std::string inactive = targetInactiveSlotSuffix(activeSlot);
-    if (inactive.empty()) return devices;
-    for (const std::string& name : partitions) {
-        if (!isAllowedOtaPartition(name)) return {};
-    }
-    bool needsSuper = false;
-    for (const std::string& name : partitions) {
-        if (isLogicalOtaPartition(name)) {
-            needsSuper = true;
-            break;
-        }
-    }
-    if (needsSuper) devices.push_back("/dev/block/by-name/super");
-    for (const char* name :
-         {"boot", "recovery", "dtbo", "vbmeta", "vbmeta_system"}) {
-        bool present = false;
-        for (const std::string& requested : partitions) {
-            if (requested == name) {
-                present = true;
-                break;
-            }
-        }
-        if (present) {
-            devices.push_back(std::string("/dev/block/by-name/") + name +
-                              inactive);
-        }
+    const auto profile = classifyOtaPartitions(partitions);
+    const auto inactive = targetInactiveSlotSuffix(activeSlot);
+    if (inactive.empty() || profile == OtaProfile::kInvalid) return {};
+    std::vector<std::string> devices = {
+        "/dev/block/by-name/super", "/dev/block/by-name/boot" + inactive,
+        "/dev/block/by-name/recovery" + inactive};
+    if (profile == OtaProfile::kFull) {
+        for (const char* name : kRetainedNames)
+            devices.push_back(std::string("/dev/block/by-name/") + name + inactive);
     }
     return devices;
 }
@@ -253,6 +208,15 @@ public:
             activeRdevs.push_back(activeStat.st_rdev);
         }
 
+        // An alias to a retained device must never receive BLKROSET=0.
+        if (classifyOtaPartitions(partitions) == OtaProfile::kStockDependent) {
+            for (const char* name : kRetainedNames) {
+                const auto path = std::string("/dev/block/by-name/") + name + inactive;
+                struct stat st {};
+                if (stat(path.c_str(), &st) || !S_ISBLK(st.st_mode)) return false;
+                activeRdevs.push_back(st.st_rdev);
+            }
+        }
         std::vector<dev_t> seenRdevs;
         for (const std::string& device : devices) {
             const int fd = open(device.c_str(), O_RDONLY | O_CLOEXEC);

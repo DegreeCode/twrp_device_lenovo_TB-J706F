@@ -17,6 +17,19 @@ This unofficial TWRP 12.1 port for the **Lenovo Tab P11 Pro (`TB-J706F`)** enfor
 - The public Boot Control HAL rejects manual activation of unbootable slots. Only the OTA installer can select a marked target after successful partition verification and relocking. The two GPTs and the UFS boot LUN are separate writes. Physical power loss during the switch may require manual recovery.
 - FBE decryption runs strictly **read-only** (`ro,inlinecrypt,disable_roll_forward`) with automatic key eviction on lock/cancel and fail-closed verification of `/vendor` HAL binaries (`j706f-profile`).
 
+### A/B OTA profiles
+
+Both profiles require the exact set of distinct partition names. Recovery checks the payload hashes and marks the inactive target unbootable before unlocking it. The sideload engine checks the approved slot and image plan before preparing dynamic partitions and again after verification.
+
+| Profile | Required images | Writable block devices during installation |
+| --- | --- | --- |
+| Full | `boot`, `recovery`, `system`, `system_ext`, `product`, `vendor`, `dtbo`, `vbmeta`, `vbmeta_system` | Five inactive physical partitions and shared `super` |
+| Stock-dependent | `boot`, `recovery`, `system`, `system_ext`, `product`, `vendor` | Inactive `boot` and `recovery`, and shared `super` |
+
+For a stock-dependent OTA, recovery requires ZIP signature verification and an exact match to a preverified AVB image set. The current reference is S630601 ROW. The target sizes and SHA-256 digests in [OtaProfiles.h](bootctrl/OtaProfiles.h) belong to the signed `vbmeta` and `vbmeta_system` chain and `dtbo` pinned in [StockOta.h](bootctrl/StockOta.h). Recovery checks firmware image prefixes on both slots and compares the retained partitions' identities, full-device hashes and read-only state before and after installation. Recovery rejects any unverified combination before marking the target unbootable.
+
+Adding another combination requires independently verifying the firmware, AVB keys and descriptors, chained rollback location, and all corresponding image hashes together. A package cannot supply its own trust anchors. Offline checks do not establish the device's stored rollback counters.
+
 ## Reporting a Vulnerability
 
 **Please do not report security or partition-safety vulnerabilities through public GitHub issues.**

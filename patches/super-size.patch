@@ -1302,7 +1302,7 @@ index 5486b7e..7d115e4 100755
 
    int twrp_sideload(const char* install_file, Device::BuiltinAction* reboot_action) {
 diff --git a/twrpinstall/twinstall.cpp b/twrpinstall/twinstall.cpp
-index 6abccea..29e5a4f 100755
+index 6abccea..089ec62 100755
 --- a/twrpinstall/twinstall.cpp
 +++ b/twrpinstall/twinstall.cpp
 @@ -21,10 +21,21 @@
@@ -1327,7 +1327,7 @@ index 6abccea..29e5a4f 100755
  #include <sys/mman.h>
  #include <sys/stat.h>
  #include <sys/wait.h>
-@@ -153,11 +164,60 @@ static int Prepare_Update_Binary(ZipArchiveHandle Zip) {
+@@ -153,11 +164,65 @@ static int Prepare_Update_Binary(ZipArchiveHandle Zip) {
  }
 
 
@@ -1336,10 +1336,11 @@ index 6abccea..29e5a4f 100755
 +bool EnforceProtectedPartitionsRo();
 +}
 +
-+static int Execute_Update_Binary(const char *path, int* wipe_cache, zip_type ztype);
++static int Execute_Update_Binary(const char *path, int* wipe_cache, zip_type ztype,
++                                 const std::string& planToken, const std::string& hashes);
 +
 +static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype,
-+                             const std::vector<std::string>& otaPartitions) {
++                             const j706f::OtaPlan& otaPartitions, const std::string& hashes) {
 +	if (ztype != UPDATE_BINARY_ZIP_TYPE && ztype != AB_OTA_ZIP_TYPE) {
 +		LOGERR("J706F: non-updater ZIP execution denied\n");
 +		return INSTALL_ERROR;
@@ -1355,21 +1356,24 @@ index 6abccea..29e5a4f 100755
 +	j706f::OtaSlotTransaction transaction;
 +	std::string error;
 +	const bool ready = !ota || (transaction.begin(otaPartitions, &error) &&
-+	                            otaGuard.unlock(otaPartitions));
++	                            otaGuard.unlock(j706f::otaNames(otaPartitions)));
 +	int result = INSTALL_ERROR;
 +	if (!ready) {
 +		LOGERR("J706F: OTA preparation failed: %s\n", error.c_str());
 +	} else {
 +		// Keep every updater exit, including setup failures, inside this guard.
-+		result = Execute_Update_Binary(path, wipe_cache, ztype);
++		result = Execute_Update_Binary(path, wipe_cache, ztype, transaction.token(), hashes);
 +	}
++	// Inspect before EnforceProtectedPartitionsRo can mask an unexpected unlock.
++	const bool intact = !ota || !ready || transaction.retainedIntact();
++	if (!intact) LOGERR("J706F: retained OTA partitions changed or unlocked\n");
 +	const bool otaRelocked = !ota || otaGuard.relock();
 +	if (ready && !otaRelocked)
 +		LOGERR("J706F: OTA slot relock failed\n");
 +	const bool relocked = EnforceProtectedPartitionsRo();
 +	if (!relocked)
 +		LOGERR("J706F: partition protection check failed after ZIP install\n");
-+	if (!ready || !otaRelocked || !relocked || result != INSTALL_SUCCESS)
++	if (!ready || !intact || !otaRelocked || !relocked || result != INSTALL_SUCCESS)
 +		return INSTALL_ERROR;
 +	if (ota && !transaction.activateVerified(&error)) {
 +		LOGERR("J706F: verified OTA activation failed: %s\n", error.c_str());
@@ -1378,7 +1382,8 @@ index 6abccea..29e5a4f 100755
 +	return INSTALL_SUCCESS;
 +}
 +
-+static int Execute_Update_Binary(const char *path, int* wipe_cache, zip_type ztype) {
++static int Execute_Update_Binary(const char *path, int* wipe_cache, zip_type ztype,
++                                 const std::string& planToken, const std::string& hashes) {
  	int ret_val, pipe_fd[2], status, zip_verify;
  	char buffer[1024];
  	FILE* child_data;
@@ -1390,7 +1395,7 @@ index 6abccea..29e5a4f 100755
 
  	std::vector<std::string> args;
      if (ztype == UPDATE_BINARY_ZIP_TYPE) {
-@@ -168,10 +228,10 @@ static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype)
+@@ -168,10 +233,10 @@ static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype)
  		LOGERR("Unknown zip type %i\n", ztype);
  		ret_val = INSTALL_CORRUPT;
  	}
@@ -1403,7 +1408,30 @@ index 6abccea..29e5a4f 100755
      }
 
  	// Convert the vector to a NULL-terminated char* array suitable for execv.
-@@ -193,7 +253,8 @@ static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype)
+@@ -180,10 +245,21 @@ static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype)
+ 	for (size_t i = 0; i < args.size(); i++)
+ 		chr_args[i] = args[i].c_str();
+
++	// Pass only the parent-approved plan to this child, never an inherited value.
++	std::string planEnv = "J706F_OTA_PLAN=" + planToken;
++	std::string hashEnv = "J706F_OTA_HASHES=" + hashes;
++	std::vector<char*> env;
++	for (char** var = environ; *var; ++var)
++		if (strncmp(*var, "J706F_OTA_", sizeof("J706F_OTA_") - 1)) env.push_back(*var);
++	if (ztype == AB_OTA_ZIP_TYPE) {
++		env.push_back(&planEnv[0]);
++		env.push_back(&hashEnv[0]);
++	}
++	env.push_back(nullptr);
+ 	pid_t pid = fork();
+ 	if (pid == 0) {
+ 		close(pipe_fd[0]);
+-		execve(chr_args[0], const_cast<char**>(chr_args), environ);
++		execve(chr_args[0], const_cast<char**>(chr_args), env.data());
+ 		printf("E:Can't execute '%s': %s\n", chr_args[0], strerror(errno));
+ 		_exit(-1);
+ 	}
+@@ -193,7 +269,8 @@ static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype)
 
  	DataManager::GetValue(TW_SIGNED_ZIP_VERIFY_VAR, zip_verify);
  	child_data = fdopen(pipe_fd[0], "r");
@@ -1413,7 +1441,7 @@ index 6abccea..29e5a4f 100755
  		char* command = strtok(buffer, " \n");
  		if (command == NULL) {
  			continue;
-@@ -229,17 +290,223 @@ static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype)
+@@ -229,17 +306,221 @@ static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype)
  			LOGERR("unknown command [%s]\n", command);
  		}
  	}
@@ -1474,7 +1502,7 @@ index 6abccea..29e5a4f 100755
 +// extracting files or starting update_engine. Matching checksums do not
 +// authenticate an OTA.
 +bool CheckOtaPayload(Package* package, const ZipEntry64& entry, Fields& fields,
-+                     std::vector<std::string>& partitionsOut) {
++                     j706f::OtaPlan& partitionsOut) {
 +	partitionsOut.clear();
 +	const uint64_t size = entry.uncompressed_length;
 +	uint8_t header[24];
@@ -1579,7 +1607,8 @@ index 6abccea..29e5a4f 100755
 +}
 +
 +bool AllowControlledUpdater(Package* package, ZipArchiveHandle zip,
-+                            std::vector<std::string>& otaPartitionsOut) {
++                            j706f::OtaPlan& otaPartitionsOut, std::string& hashes) {
++	hashes.clear();
 +	otaPartitionsOut.clear();
 +	ZipEntry64 payload{}, props{}, metadata{}, updater{}, proto{};
 +	const bool has_payload = FindEntry(zip, "payload.bin", &payload) == 0;
@@ -1589,7 +1618,7 @@ index 6abccea..29e5a4f 100755
 +	const bool has_proto = FindEntry(zip, "META-INF/com/android/metadata.pb", &proto) == 0;
 +	if (has_payload || has_props || has_metadata || has_proto) {
 +		Fields info, properties;
-+		std::vector<std::string> partitions;
++		j706f::OtaPlan partitions;
 +		if (has_binary || !has_payload || !has_props || !has_metadata ||
 +		    !ReadOtaFields(zip, metadata, info) || info["ota-type"] != "AB" ||
 +		    info.count("ota-wipe") || info.count("ota-downgrade") ||
@@ -1611,13 +1640,10 @@ index 6abccea..29e5a4f 100755
 +			if (strcmp(device, "J706F") != 0) {
 +				LOGERR("J706F: ZIP installation denied on unexpected device\n");
 +			} else {
-+				otaPartitionsOut = partitions;
-+				if (otaPartitionsOut.empty()) {
-+					LOGERR("J706F: invalid OTA payload\n");
-+				} else {
-+					LOGINFO("J706F: controlled A/B payload.bin OTA allowed\n");
-+					return true;
-+				}
++				hashes = properties["METADATA_HASH"] + ":" + properties["FILE_HASH"];
++				otaPartitionsOut = std::move(partitions);
++				LOGINFO("J706F: controlled A/B payload.bin OTA allowed\n");
++				return true;
 +			}
 +		}
 +		return false;
@@ -1641,25 +1667,41 @@ index 6abccea..29e5a4f 100755
 
  	gui_msg(Msg("installing_zip=Installing zip file '{1}'")(path));
  	if (strlen(path) < 9 || strncmp(path, "/sideload", 9) != 0) {
-@@ -295,6 +562,12 @@ int TWinstall_zip(const char* path, int* wipe_cache, bool check_for_digest) {
+@@ -267,6 +548,16 @@ int TWinstall_zip(const char* path, int* wipe_cache, bool check_for_digest) {
  		return INSTALL_CORRUPT;
  	}
 
-+	std::vector<std::string> otaPartitions;
-+	if (!AllowControlledUpdater(package.get(), Zip, otaPartitions)) {
++	ZipArchiveHandle Zip = package->GetZipArchiveHandle();
++	if (!Zip) return INSTALL_CORRUPT;
++	j706f::OtaPlan otaPartitions;
++	std::string otaHashes;
++	if (!AllowControlledUpdater(package.get(), Zip, otaPartitions, otaHashes)) {
 +		LOGERR("J706F: ZIP installation blocked by read-only policy\n");
 +		return INSTALL_ERROR;
 +	}
-+
++	if (j706f::verifiedOtaProfile(otaPartitions) == j706f::OtaProfile::kStockDependent)
++		zip_verify = 1;
+ 	if (zip_verify) {
+ 		gui_msg("verify_zip_sig=Verifying zip signature...");
+ 		static constexpr const char* CERTIFICATE_ZIP_FILE = "/system/etc/security/otacerts.zip";
+@@ -290,11 +581,6 @@ int TWinstall_zip(const char* path, int* wipe_cache, bool check_for_digest) {
+ 		}
+ 	}
+
+-	ZipArchiveHandle Zip = package->GetZipArchiveHandle();
+-	if (!Zip) {
+-		return INSTALL_CORRUPT;
+-	}
+-
  	if (unmount_system) {
  		gui_msg("unmount_system=Unmounting System...");
  		if(!PartitionManager.UnMount_By_Path(PartitionManager.Get_Android_Root_Path(), true)) {
-@@ -319,12 +592,16 @@ int TWinstall_zip(const char* path, int* wipe_cache, bool check_for_digest) {
+@@ -319,12 +605,16 @@ int TWinstall_zip(const char* path, int* wipe_cache, bool check_for_digest) {
  		} else {
  			ret_val = Prepare_Update_Binary(Zip);
  			if (ret_val == INSTALL_SUCCESS)
 -				ret_val = Run_Update_Binary(path, wipe_cache, UPDATE_BINARY_ZIP_TYPE);
-+				ret_val = Run_Update_Binary(path, wipe_cache, UPDATE_BINARY_ZIP_TYPE, otaPartitions);
++				ret_val = Run_Update_Binary(path, wipe_cache, UPDATE_BINARY_ZIP_TYPE, otaPartitions, otaHashes);
  		}
  	} else {
  		std::string ab_binary_name(AB_OTA);
@@ -1672,12 +1714,12 @@ index 6abccea..29e5a4f 100755
  			LOGINFO("AB zip\n");
  			gui_msg(Msg(msg::kHighlight, "flash_ab_inactive=Flashing A/B zip to inactive slot: {1}")(PartitionManager.Get_Active_Slot_Display()=="A"?"B":"A"));
  			// We need this so backuptool can do its magic
-@@ -334,24 +611,16 @@ int TWinstall_zip(const char* path, int* wipe_cache, bool check_for_digest) {
+@@ -334,24 +624,16 @@ int TWinstall_zip(const char* path, int* wipe_cache, bool check_for_digest) {
  			PartitionManager.Mount_By_Path("/vendor", false);
  			TWFunc::copy_file("/system/bin/sh", "/tmp/sh", 0755);
  			mount("/tmp/sh", "/system/bin/sh", "auto", MS_BIND, NULL);
 -			ret_val = Run_Update_Binary(path, wipe_cache, AB_OTA_ZIP_TYPE);
-+			ret_val = Run_Update_Binary(path, wipe_cache, AB_OTA_ZIP_TYPE, otaPartitions);
++			ret_val = Run_Update_Binary(path, wipe_cache, AB_OTA_ZIP_TYPE, otaPartitions, otaHashes);
  			umount("/system/bin/sh");
  			unlink("/tmp/sh");
  			if (!vendor_mount_state)

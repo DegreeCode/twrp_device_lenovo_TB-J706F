@@ -312,52 +312,104 @@ inline std::vector<std::string> extractXmlTags(const std::string& xml,
         const size_t after = pos + openTag.size();
         if (after < xml.size()) {
             const unsigned char c = static_cast<unsigned char>(xml[after]);
-            if (!(xml[after] == '>' || std::isspace(c))) {
+            if (!(c == '>' || c == '/' || std::isspace(c))) {
                 pos = after;
                 continue;
             }
         }
         const size_t gt = xml.find('>', after);
-        if (gt == std::string::npos) break;
-        const size_t end = xml.find(closeTag, gt + 1);
-        if (end == std::string::npos) break;
+        // An explicit empty or unterminated declaration must not fall back
+        // to a different tag that happens to contain a supported version.
+        if (gt != std::string::npos && xml[gt - 1] == '/') {
+            result.emplace_back();
+            pos = gt + 1;
+            continue;
+        }
+        const size_t end = gt == std::string::npos ? gt : xml.find(closeTag, gt + 1);
+        if (end == std::string::npos) {
+            result.emplace_back();
+            break;
+        }
         result.push_back(trim(xml.substr(gt + 1, end - gt - 1)));
         pos = end + closeTag.size();
     }
     return result;
 }
 
+// A default service must resolve to one version across the main manifest and
+// its fragments. Never let a later declaration mask a mismatch.
+struct HidlService {
+    std::string version;
+    bool invalid = false;
+
+    void addVersion(const std::string& value) {
+        if (value.empty() || (!version.empty() && version != value)) invalid = true;
+        else version = value;
+    }
+
+    void addBlock(const std::string& block, const std::string& interfaceName) {
+        const auto versions = extractXmlTags(block, "version");
+        const auto fqnames = extractXmlTags(block, "fqname");
+        if (versions.empty() && fqnames.empty()) invalid = true;
+
+        // Legacy manifests may specify just <version>. If an interface is
+        // declared, its name and instance must belong to the same element.
+        const auto interfaces = extractXmlTags(block, "interface");
+        if (extractXmlTags(block, "instance").size() != interfaces.size()) invalid = true;
+        for (const auto& iface : interfaces) {
+            const auto names = extractXmlTags(iface, "name");
+            const auto instances = extractXmlTags(iface, "instance");
+            if (names.size() != 1 || names.front() != interfaceName ||
+                instances.size() != 1 || instances.front() != "default") {
+                invalid = true;
+            }
+        }
+        for (const auto& declared : versions) addVersion(declared);
+        const std::string suffix = "::" + interfaceName + "/default";
+        for (const auto& fqname : fqnames) {
+            const size_t sep = fqname.find("::");
+            if (sep == std::string::npos || fqname.front() != '@' ||
+                fqname.compare(sep, std::string::npos, suffix) != 0) {
+                invalid = true;
+                continue;
+            }
+            addVersion(fqname.substr(1, sep - 1));
+        }
+    }
+
+    bool matches(const char* expected) const {
+        return !invalid && version == expected;
+    }
+};
+
+struct SecurityHals {
+    HidlService keymaster;
+    HidlService gatekeeper;
+    bool keymintAidl = false;
+    bool gatekeeperAidl = false;
+};
+
 inline void processHalBlock(const std::string& openTag, const std::string& block,
-                            bool& km40, bool& km41, bool& kmAidl,
-                            bool& gkAidl, bool& gk10) {
+                            SecurityHals& hals) {
     std::string format;
     parseXmlAttr(openTag, "format", format);
     format = toLower(trim(format));
     const auto names = extractXmlTags(block, "name");
-    if (names.empty() || names[0].empty()) return;
-    const std::string& name = names[0];
-    const auto versions = extractXmlTags(block, "version");
-    if (name == "android.hardware.keymaster") {
-        if (format == "aidl") return;
-        for (const auto& version : versions) {
-            if (version == "4.1") km41 = true;
-            else if (version == "4.0") km40 = true;
-        }
-    } else if (name == "android.hardware.security.keymint") {
-        if (format == "aidl" || format.empty()) kmAidl = true;
-    } else if (name == "android.hardware.gatekeeper") {
-        if (format == "aidl") {
-            gkAidl = true;
-        } else if (format == "hidl" || format.empty()) {
-            for (const auto& version : versions) {
-                if (version == "1.0") gk10 = true;
-            }
-        }
+    if (names.empty()) return;
+    const auto& name = names.front();
+    if (name == "android.hardware.security.keymint") {
+        if (format == "aidl" || format.empty()) hals.keymintAidl = true;
+    } else if (name == "android.hardware.gatekeeper" && format == "aidl") {
+        hals.gatekeeperAidl = true;
+    } else if (format.empty() || format == "hidl") {
+        if (name == "android.hardware.keymaster")
+            hals.keymaster.addBlock(block, "IKeymasterDevice");
+        else if (name == "android.hardware.gatekeeper")
+            hals.gatekeeper.addBlock(block, "IGatekeeper");
     }
 }
 
-inline void processVintfContent(const std::string& raw, bool& km40, bool& km41,
-                                bool& kmAidl, bool& gkAidl, bool& gk10) {
+inline void processVintfContent(const std::string& raw, SecurityHals& hals) {
     const std::string content = stripXmlComments(raw);
     size_t pos = 0;
     while (true) {
@@ -385,8 +437,7 @@ inline void processVintfContent(const std::string& raw, bool& km40, bool& km41,
         }
         const size_t close = content.find("</hal>", gt + 1);
         if (close == std::string::npos) break;
-        processHalBlock(openTag, content.substr(gt + 1, close - gt - 1),
-                        km40, km41, kmAidl, gkAidl, gk10);
+        processHalBlock(openTag, content.substr(gt + 1, close - gt - 1), hals);
         pos = close + 6;
     }
 }
@@ -609,14 +660,10 @@ inline RomProfileResult detectRomProfile(const std::string& vendor_root,
     }
 
     // Parse VINTF manifests: manifest.xml plus manifest/*.xml.
-    bool km40 = false;
-    bool km41 = false;
-    bool kmAidl = false;
-    bool gkAidl = false;
-    bool gk10 = false;
+    SecurityHals hals;
     std::string manifest;
     if (readTextFile(vendor_root + "/etc/vintf/manifest.xml", manifest)) {
-        processVintfContent(manifest, km40, km41, kmAidl, gkAidl, gk10);
+        processVintfContent(manifest, hals);
     }
     const std::string manifestDir = vendor_root + "/etc/vintf/manifest";
     DIR* dir = opendir(manifestDir.c_str());
@@ -637,22 +684,22 @@ inline RomProfileResult detectRomProfile(const std::string& vendor_root,
         for (const std::string& name : names) {
             std::string xml;
             if (readTextFile(manifestDir + "/" + name, xml)) {
-                processVintfContent(xml, km40, km41, kmAidl, gkAidl, gk10);
+                processVintfContent(xml, hals);
             }
         }
     }
-    if (kmAidl) {
+    if (hals.keymintAidl) {
         result.hal_keymaster = "aidl_keymint";
-    } else if (km41) {
+    } else if (hals.keymaster.matches("4.1")) {
         result.hal_keymaster = "hidl_4_1";
-    } else if (km40) {
+    } else if (hals.keymaster.matches("4.0")) {
         result.hal_keymaster = "hidl_4_0";
     } else {
         result.hal_keymaster = "unknown";
     }
-    if (gkAidl) {
+    if (hals.gatekeeperAidl) {
         result.hal_gatekeeper = "aidl_gatekeeper";
-    } else if (gk10) {
+    } else if (hals.gatekeeper.matches("1.0")) {
         result.hal_gatekeeper = "hidl_1_0";
     } else {
         result.hal_gatekeeper = "unknown";
@@ -676,34 +723,19 @@ inline RomProfileResult detectRomProfile(const std::string& vendor_root,
     }
 
     // Verify required ARM64 ELF binaries for the detected HAL stack.
-    std::vector<std::string> required;
     const bool hidlKeymaster = result.hal_keymaster == "hidl_4_0" ||
                                result.hal_keymaster == "hidl_4_1";
     const bool hidlGatekeeper = result.hal_gatekeeper == "hidl_1_0";
-    if (hidlKeymaster || hidlGatekeeper) {
-        required.emplace_back("bin/qseecomd");
-        required.emplace_back(
-            "bin/hw/vendor.qti.hardware.qseecom@1.0-service");
+    if (hidlKeymaster && hidlGatekeeper) {
+        const char* keymaster = result.hal_keymaster == "hidl_4_1"
+            ? "bin/hw/android.hardware.keymaster@4.1-service-qti"
+            : "bin/hw/android.hardware.keymaster@4.0-service-qti";
+        result.elf_verified =
+            verifyArm64ElfUnderRoot(vendor_root, "bin/qseecomd") &&
+            verifyArm64ElfUnderRoot(vendor_root, "bin/hw/vendor.qti.hardware.qseecom@1.0-service") &&
+            verifyArm64ElfUnderRoot(vendor_root, keymaster) &&
+            verifyArm64ElfUnderRoot(vendor_root, "bin/hw/android.hardware.gatekeeper@1.0-service-qti");
     }
-    if (result.hal_keymaster == "hidl_4_0") {
-        required.emplace_back(
-            "bin/hw/android.hardware.keymaster@4.0-service-qti");
-    } else if (result.hal_keymaster == "hidl_4_1") {
-        required.emplace_back(
-            "bin/hw/android.hardware.keymaster@4.1-service-qti");
-    }
-    if (result.hal_gatekeeper == "hidl_1_0") {
-        required.emplace_back(
-            "bin/hw/android.hardware.gatekeeper@1.0-service-qti");
-    }
-    bool allElfOkay = !required.empty();
-    for (const std::string& relPath : required) {
-        std::string elfError;
-        if (!verifyArm64ElfUnderRoot(vendor_root, relPath, &elfError)) {
-            allElfOkay = false;
-        }
-    }
-    result.elf_verified = allElfOkay;
 
     // Fail-closed reason precedence for unsupported or unverified profiles.
     if (result.hal_keymaster == "aidl_keymint") {
@@ -713,21 +745,18 @@ inline RomProfileResult detectRomProfile(const std::string& vendor_root,
     } else if ((result.data_fs != "f2fs" && result.data_fs != "ext4") ||
                result.data_mount_opts.empty()) {
         result.reason = "unsupported_data_fs";
+    } else if (!hidlKeymaster) {
+        result.reason = "keymaster_hal_unknown";
+    } else if (!hidlGatekeeper) {
+        result.reason = "gatekeeper_hal_unknown";
     } else if (!result.elf_verified) {
         result.reason = "hal_elf_verification_failed";
-    } else if (result.hal_keymaster != "hidl_4_0" &&
-               result.hal_keymaster != "hidl_4_1") {
-        result.reason = "keymaster_hal_unknown";
-    } else if (result.hal_gatekeeper != "hidl_1_0") {
-        result.reason = "gatekeeper_hal_unknown";
     }
     result.unlock_supported =
         result.profile_id != "unknown" && result.elf_verified &&
         (result.data_fs == "f2fs" || result.data_fs == "ext4") &&
         !result.data_mount_opts.empty() && result.metadata_encryption == "none" &&
-        (result.hal_keymaster == "hidl_4_0" ||
-         result.hal_keymaster == "hidl_4_1") &&
-        result.hal_gatekeeper == "hidl_1_0";
+        hidlKeymaster && hidlGatekeeper;
     if (!result.unlock_supported && result.reason.empty()) {
         result.reason = "profile_rejected";
     }

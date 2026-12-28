@@ -158,6 +158,10 @@ static void resetProps() {
 
 static void resetMocks() {
     statAliases.clear();
+    for (std::string n : {"dtbo", "vbmeta", "vbmeta_system"}) {
+        for (std::string suffix : {"_a", "_b"})
+            statAliases["/dev/block/by-name/" + n + suffix] = 500 + statAliases.size();
+    }
     rdevOverride.clear();
     rdevAliasPath.clear();
     pathRdev.clear();
@@ -221,6 +225,7 @@ static std::string fieldFixed32(uint64_t field, uint32_t value) {
 static std::string partitionUpdate(const std::string& name,
                                    bool extraFields = false) {
     std::string out = fieldBytes(1, name);
+    out += fieldBytes(7, fieldVarint(1, 4096) + fieldBytes(2, std::string(32, 'h')));
     if (extraFields) {
         out += fieldVarint(2, 42);
         out += fieldFixed32(3, 0x12345678U);
@@ -242,8 +247,11 @@ static std::string manifest(const std::vector<std::string>& names) {
 }
 
 static bool parseVec(const std::string& bytes, std::vector<std::string>& out) {
-    return j706f::parseCrAuManifestPartitions(
-        reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), out);
+    j706f::OtaPlan plan;
+    const bool ok = j706f::parseCrAuManifestPartitions(
+        reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), plan);
+    out = j706f::otaNames(plan);
+    return ok;
 }
 
 static int targetIoctlCount(const std::string& path) {
@@ -283,8 +291,42 @@ int main() {
 
     // Strict protobuf manifest scanner.
     std::vector<std::string> names;
-    assert(parseVec(manifest({"system", "vendor", "boot"}), names));
-    assert((names == std::vector<std::string>{"system", "vendor", "boot"}));
+    const std::vector<std::string> stock = {"boot", "recovery", "system", "product",
+                                            "vendor", "system_ext"};
+    auto full = stock;
+    full.insert(full.end(), {"dtbo", "vbmeta", "vbmeta_system"});
+    assert(!parseVec(manifest({"system", "vendor", "boot"}), names));
+    assert(parseVec(manifest(full), names) && names == full);
+    assert(!parseVec(manifest(stock), names));  // Not the pinned targets.
+    std::string approved;
+    for (const auto& pin : kRowTargets) {
+        std::string raw;
+        for (int i = 0; i < 64; i += 2)
+            raw += char(std::stoi(std::string(pin.sha256 + i, 2), nullptr, 16));
+        approved += fieldBytes(13, fieldBytes(1, pin.name) +
+            fieldBytes(7, fieldVarint(1, pin.bytes) + fieldBytes(2, raw)));
+    }
+    assert(parseVec(approved, names) && classifyOtaPartitions(names) == OtaProfile::kStockDependent);
+    approved.back() ^= 1;
+    assert(!parseVec(approved, names));
+    for (unsigned mask = 0; mask < 512; ++mask) {
+        std::vector<std::string> subset;
+        for (unsigned i = 0; i < full.size(); ++i)
+            if (mask & (1u << i)) subset.push_back(full[i]);
+        assert(classifyOtaPartitions(subset) ==
+               (mask == 511 ? OtaProfile::kFull : mask == 63 ?
+                OtaProfile::kStockDependent : OtaProfile::kInvalid));
+    }
+    for (const auto& bad : {"boot", "persist", "modem", "vbmeta_b"}) {
+        auto invalid = full;
+        invalid.back() = bad;
+        assert(!parseVec(manifest(invalid), names));
+        invalid = full;
+        invalid.push_back(bad);
+        assert(!parseVec(manifest(invalid), names));
+    }
+    assert(!parseVec(manifest(full) + fieldVarint(16, 1), names));
+    assert(!parseVec(manifest(full) + fieldVarint(12, 1), names));
     names.clear();
     assert(!parseVec("", names) && names.empty());
     assert(!parseVec(fieldVarint(3, 4096), names));  // no partitions
@@ -327,80 +369,58 @@ int main() {
         std::string bad32 = tagBytes(14, 5) + "abc";
         assert(!parseVec(manifest({"boot"}) + bad32, names));
     }
-    assert(!parseCrAuManifestPartitions(nullptr, 10, names));
+    OtaPlan empty;
+    assert(!parseCrAuManifestPartitions(nullptr, 10, empty));
 
-    // Unlock device list deduplication and validation.
-    assert((otaUnlockDeviceList("_a", {"boot", "system", "vendor"}) ==
-            std::vector<std::string>{"/dev/block/by-name/super",
-                                     "/dev/block/by-name/boot_b"}));
-    assert((otaUnlockDeviceList("_b", {"recovery", "product"}) ==
-            std::vector<std::string>{"/dev/block/by-name/super",
-                                     "/dev/block/by-name/recovery_a"}));
-    assert((otaUnlockDeviceList("_a", {"boot", "boot", "dtbo"}) ==
-            std::vector<std::string>{"/dev/block/by-name/boot_b",
-                                     "/dev/block/by-name/dtbo_b"}));
-    assert(otaUnlockDeviceList("_c", {"boot"}).empty());
-    assert(otaUnlockDeviceList("", {"boot"}).empty());
-    assert(otaUnlockDeviceList("_a", {}).empty());
-    for (const char* bad : {"xbl", "persist", "ssd", "userdata", "misc", "boot_a"}) {
-        assert(otaUnlockDeviceList("_a", {"boot", bad}).empty());
+    // Both profiles unlock only their inactive physical targets and super.
+    assert(otaUnlockDeviceList("_c", full).empty());
+    assert(otaUnlockDeviceList("", stock).empty());
+    assert(otaUnlockDeviceList("_a", {"boot", "boot", "dtbo"}).empty());
+    assert(otaUnlockDeviceList("_a", {"boot", "system"}).empty());
+    for (const auto& active : {std::string("_a"), std::string("_b")}) {
+        for (const auto& input : {stock, full}) {
+            resetProps();
+            props["ro.boot.slot_suffix"] = active;
+            resetMocks();
+            const std::string prefix = "/dev/block/by-name/";
+            const auto inactive = targetInactiveSlotSuffix(active);
+            std::vector<std::string> expected = {prefix+"super", prefix+"boot"+inactive,
+                                                prefix+"recovery"+inactive};
+            if (input == full)
+                for (auto part : {"dtbo", "vbmeta", "vbmeta_system"})
+                    expected.push_back(prefix + part + inactive);
+            assert(otaUnlockDeviceList(active, input) == expected);
+            {
+                ScopedOtaSlotUnlock guard;
+                assert(guard.unlock(input));
+                assert(!guard.unlock(input));
+                for (int flags : openFlagsSeen) assert(flags == (O_RDONLY | O_CLOEXEC));
+                assert(setArgs == std::vector<int>(expected.size(), 0));
+                for (const auto& path : expected) assert(targetIoctlCount(path) == 2);
+                for (auto part : {"boot", "recovery", "dtbo", "vbmeta", "vbmeta_system"})
+                    assert(!targetIoctlCount(prefix + part + active));
+                if (input == stock)
+                    for (auto part : {"dtbo", "vbmeta", "vbmeta_system"})
+                        assert(!targetIoctlCount(prefix + part + inactive));
+                if (active == "_b") {
+                    assert(guard.relock());
+                    assert(!guard.relock());
+                }
+            }
+            assert(closedPaths.size() == 5 + expected.size());
+            assert(setArgs.size() == expected.size() * 2);
+            assert(std::count(setArgs.begin(), setArgs.end(), 1) == int(expected.size()));
+        }
     }
-
-    // Successful scoped unlock of inactive boot + super only.
     resetProps();
     resetMocks();
+    rdevOverride["/dev/block/by-name/super"] = statAliases["/dev/block/by-name/vbmeta_b"];
     {
         ScopedOtaSlotUnlock guard;
-        assert(guard.unlock({"boot", "system"}));
-        const std::vector<std::string> expectedOpens = {
-            "/dev/block/by-name/boot_a", "/dev/block/by-name/recovery_a",
-            "/dev/block/by-name/dtbo_a", "/dev/block/by-name/vbmeta_a",
-            "/dev/block/by-name/vbmeta_system_a", "/dev/block/by-name/super",
-            "/dev/block/by-name/boot_b",
-        };
-        assert((openPaths == expectedOpens));
-        for (int flags : openFlagsSeen) assert(flags == (O_RDONLY | O_CLOEXEC));
-        assert((closedPaths == std::vector<std::string>{
-            "/dev/block/by-name/boot_a", "/dev/block/by-name/recovery_a",
-            "/dev/block/by-name/dtbo_a", "/dev/block/by-name/vbmeta_a",
-            "/dev/block/by-name/vbmeta_system_a"}));
-        assert((setArgs == std::vector<int>{0, 0}));
-        assert(targetIoctlCount("/dev/block/by-name/super") == 2);
-        assert(targetIoctlCount("/dev/block/by-name/boot_b") == 2);
-        assert(targetIoctlCount("/dev/block/by-name/boot_a") == 0);
-        // Already unlocked state is refused without opening more devices.
-        const size_t opensBefore = openPaths.size();
-        assert(!guard.unlock({"boot"}));
-        assert(openPaths.size() == opensBefore);
-        assert(guard.relock());
-        assert(setArgs == std::vector<int>({0, 0, 1, 1}));
-        assert(closedPaths.size() == 7);
-        assert(!guard.relock());
+        assert(!guard.unlock(stock));
+        assert(std::count(setArgs.begin(), setArgs.end(), 0) == 0);
     }
-    // Destructor relocks.
     resetMocks();
-    {
-        ScopedOtaSlotUnlock guard;
-        assert(guard.unlock({"recovery"}));
-        // recovery is physical, no super.
-        assert(targetIoctlCount("/dev/block/by-name/recovery_b") == 2);
-        assert(targetIoctlCount("/dev/block/by-name/super") == 0);
-    }
-    assert(closedPaths.size() == 6);
-    assert(setArgs == std::vector<int>({0, 1}));
-
-    // Inactive mapping for slot B.
-    resetProps();
-    props["ro.boot.slot_suffix"] = "_b";
-    resetMocks();
-    {
-        ScopedOtaSlotUnlock guard;
-        assert(guard.unlock({"boot", "vendor"}));
-        assert(openPaths.back() == "/dev/block/by-name/boot_a");
-        assert(targetIoctlCount("/dev/block/by-name/super") == 2);
-        assert(targetIoctlCount("/dev/block/by-name/boot_a") == 2);
-        assert(guard.relock());
-    }
 
     // Refusals before opening any device.
     resetProps();
@@ -420,21 +440,21 @@ int main() {
     props["ro.boot.j706f_lab"] = "1";
     {
         ScopedOtaSlotUnlock guard;
-        assert(!guard.unlock({"boot"}));
+        assert(!guard.unlock(full));
         assert(openPaths.empty());
     }
     resetProps();
     props["ro.product.vendor.device"] = "OTHER";
     {
         ScopedOtaSlotUnlock guard;
-        assert(!guard.unlock({"boot"}));
+        assert(!guard.unlock(full));
         assert(openPaths.empty());
     }
     resetProps();
     props["ro.boot.slot_suffix"] = "_c";
     {
         ScopedOtaSlotUnlock guard;
-        assert(!guard.unlock({"boot"}));
+        assert(!guard.unlock(full));
         assert(openPaths.empty());
     }
 
@@ -444,7 +464,7 @@ int main() {
     rdevAliasPath["/dev/block/by-name/super"] = "/dev/block/by-name/boot_a";
     {
         ScopedOtaSlotUnlock guard;
-        assert(!guard.unlock({"system"}));
+        assert(!guard.unlock(stock));
         assert(fdPath.size() == 6);  // active fds closed, target fd closed by rollback
         assert(closedPaths.size() == 6);
         assert(setArgs == std::vector<int>{1});
@@ -456,7 +476,7 @@ int main() {
     statAliases["/dev/block/by-name/persist"] = 777;
     {
         ScopedOtaSlotUnlock guard;
-        assert(!guard.unlock({"system"}));
+        assert(!guard.unlock(stock));
         assert(targetIoctlCount("/dev/block/by-name/super") == 2);
         assert(targetIoctlCount("/dev/block/by-name/persist") == 0);
     }
@@ -466,7 +486,7 @@ int main() {
     rdevOverride["/dev/block/by-name/boot_b"] = 800;
     {
         ScopedOtaSlotUnlock guard;
-        assert(!guard.unlock({"boot", "system"}));
+        assert(!guard.unlock(stock));
         assert(setArgs == std::vector<int>({0, 1, 1}));
         assert(targetIoctlCount("/dev/block/by-name/super") == 4);
         assert(targetIoctlCount("/dev/block/by-name/boot_b") == 2);
@@ -478,7 +498,7 @@ int main() {
     failOpenPath = "/dev/block/by-name/boot_b";
     {
         ScopedOtaSlotUnlock guard;
-        assert(!guard.unlock({"boot", "system"}));
+        assert(!guard.unlock(stock));
         assert(setArgs == std::vector<int>({0, 1}));
         assert(targetIoctlCount("/dev/block/by-name/super") == 4);
         assert(closedPaths.size() == 6);
@@ -488,7 +508,7 @@ int main() {
     regularPath = "/dev/block/by-name/boot_b";
     {
         ScopedOtaSlotUnlock guard;
-        assert(!guard.unlock({"boot", "system"}));
+        assert(!guard.unlock(stock));
         assert(setArgs == std::vector<int>({0, 1, 1}));
         assert(closedPaths.size() == 7);
         assert(fdPath.size() == 7);
@@ -497,7 +517,7 @@ int main() {
     failSetZeroPath = "/dev/block/by-name/boot_b";
     {
         ScopedOtaSlotUnlock guard;
-        assert(!guard.unlock({"boot", "system"}));
+        assert(!guard.unlock(stock));
         assert(setArgs == std::vector<int>({0, 0, 1, 1}));
         assert(closedPaths.size() == 7);
     }
@@ -505,7 +525,7 @@ int main() {
     failGetPath = "/dev/block/by-name/boot_b";
     {
         ScopedOtaSlotUnlock guard;
-        assert(!guard.unlock({"boot", "system"}));
+        assert(!guard.unlock(stock));
         assert(closedPaths.size() == 7);
         assert(targetIoctlCount("/dev/block/by-name/super") >= 4);
     }
@@ -513,7 +533,7 @@ int main() {
     unlockedReadbackPath = "/dev/block/by-name/boot_b";
     {
         ScopedOtaSlotUnlock guard;
-        assert(!guard.unlock({"boot", "system"}));
+        assert(!guard.unlock(stock));
         assert(closedPaths.size() == 7);
     }
 
@@ -522,11 +542,11 @@ int main() {
     resetMocks();
     {
         ScopedOtaSlotUnlock guard;
-        assert(guard.unlock({"system"}));
+        assert(guard.unlock(stock));
         failSetPath = "/dev/block/by-name/super";
         assert(!guard.relock());
-        assert(closedPaths.size() == 6);
-        assert(fdPath.size() == 6);
+        assert(closedPaths.size() == 8);
+        assert(fdPath.size() == 8);
         assert(!guard.relock());
     }
     // Active-slot collection failure fails before unlocking targets.
@@ -534,7 +554,7 @@ int main() {
     failOpenPath = "/dev/block/by-name/vbmeta_system_a";
     {
         ScopedOtaSlotUnlock guard;
-        assert(!guard.unlock({"system"}));
+        assert(!guard.unlock(stock));
         assert(setArgs.empty());
         assert(closedPaths.size() == 4);
     }
@@ -1020,8 +1040,8 @@ class V11FeaturesTest(unittest.TestCase):
             make_vendor(
                 base, "custom_km41",
                 make_props(**{
-                    "ro.vendor.build.version.incremental": "lineage_J706F",
-                    "ro.vendor.build.fingerprint": "Lenovo/TB-J706F/J706F:11/LINEAGE/release-keys",
+                    "ro.vendor.build.version.incremental": "custom_J706F",
+                    "ro.vendor.build.fingerprint": "Lenovo/TB-J706F/J706F:11/CUSTOM/release-keys",
                     "ro.vendor.config.zui.devicetype": "",
                 }),
                 "4.1",

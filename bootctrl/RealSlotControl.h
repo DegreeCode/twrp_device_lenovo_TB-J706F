@@ -2,6 +2,7 @@
 
 #include "RecoveryPolicy.h"
 #include "SlotProbe.h"
+#include "StockOta.h"
 #include "UfsSlotControl.h"
 
 #include <android-base/unique_fd.h>
@@ -123,17 +124,22 @@ class RealSlotControl {
 // flag, property, or generic HAL operation can resurrect an interrupted slot.
 class OtaSlotTransaction {
   public:
-    bool begin(const std::vector<std::string>& partitions, std::string* err) {
-        // The manifest parser has already rejected duplicates and unknown names.
-        // A partial update cannot repair a previous interrupted full install.
-        if (partitions.size() != 9 || lock_.ok()) {
-            *err = "J706F: full nine-partition OTA required";
+    bool begin(const OtaPlan& plan, std::string* err) {
+        const auto profile = verifiedOtaProfile(plan);
+        if (profile == OtaProfile::kInvalid || lock_.ok()) {
+            *err = "J706F: unsupported OTA plan";
             return false;
         }
         const uint32_t target = property("ro.boot.slot_suffix") == "_a" ? 1 : 0;
         RealSlotControl disk;
-        if (!disk.load(target, err) || !disk.lockForWrite(err) || !disk.mark(err))
+        if (!disk.load(target, err) || !disk.lockForWrite(err)) return false;
+        if (profile == OtaProfile::kStockDependent &&
+            !snapshotStockOta(target, retained_)) {
+            *err = "J706F: unverified S630601 firmware or retained AVB chain";
             return false;
+        }
+        if (!disk.mark(err)) return false;
+        token_ = otaPlanToken(plan, target);
         lock_.reset(disk.sda_.release());
         marked_ = std::move(disk.boot_);
         secondary_ = std::move(disk.secondary_);
@@ -141,7 +147,20 @@ class OtaSlotTransaction {
         return true;
     }
 
+    const std::string& token() const { return token_; }
+
+    bool retainedIntact() const {
+        if (retained_.empty()) return true;
+        std::vector<RetainedImage> now;
+        return target_ < 2 && snapshotStockOta(target_, now) && now == retained_;
+    }
+
     bool activateVerified(std::string* err) {
+        if (!retainedIntact()) {
+            target_ = 2;
+            *err = "J706F: retained OTA partitions changed or unlocked";
+            return false;
+        }
         const uint32_t target = std::exchange(target_, 2);
         RealSlotControl disk;
         if (target >= 2 || !disk.load(target, err)) return false;
@@ -153,6 +172,8 @@ class OtaSlotTransaction {
     }
 
   private:
+    std::string token_;
+    std::vector<RetainedImage> retained_;
     android::base::unique_fd lock_;
     GptDiskImage marked_, secondary_;
     uint32_t target_ = 2;

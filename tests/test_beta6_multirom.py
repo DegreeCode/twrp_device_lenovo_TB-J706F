@@ -159,7 +159,7 @@ int main(int argc, char** argv) {
         check(km41Pinned.unlock_supported, "zui km41 pinned unlock");
     }
 
-    // 3a. LineageOS custom ROM with ext4 and HIDL Keymaster 4.0.
+    // 3a. Custom ROM with ext4 and HIDL Keymaster 4.0.
     {
         const RomProfileResult r = detectRomProfile(base + "/custom_ext4", etc);
         check(r.profile_id == "custom_rom", "custom ext4 profile");
@@ -186,11 +186,11 @@ int main(int argc, char** argv) {
 
     // 4. Fail-closed rejections.
     {
-        const RomProfileResult sweet = detectRomProfile(base + "/sweet", etc);
-        check(sweet.profile_id == "unknown", "sweet unknown");
-        check(sweet.pin_mode == "denied", "sweet denied pin");
-        check(sweet.vendor_device == "sweet", "sweet device reported");
-        expectRejected(sweet, "unexpected_vendor_device", "sweet rejected");
+        const RomProfileResult other_device = detectRomProfile(base + "/other_device", etc);
+        check(other_device.profile_id == "unknown", "other_device unknown");
+        check(other_device.pin_mode == "denied", "other_device denied pin");
+        check(other_device.vendor_device == "other_device", "other_device device reported");
+        expectRejected(other_device, "unexpected_vendor_device", "other_device rejected");
 
         const RomProfileResult missing =
             detectRomProfile(base + "/missing_buildprop", etc);
@@ -339,24 +339,24 @@ class Beta6MultiRomTest(unittest.TestCase):
             }),
         )
 
-        lineage_props = make_props(**{
-            "ro.vendor.build.version.incremental": "lineage_J706F",
+        custom_props = make_props(**{
+            "ro.vendor.build.version.incremental": "custom_J706F",
             "ro.vendor.build.type": "userdebug",
         })
         create_rom_vendor(
-            base, "custom_ext4", props=lineage_props,
+            base, "custom_ext4", props=custom_props,
             fstabs={"fstab.default": EXT4_INLINE},
         )
         create_rom_vendor(
-            base, "custom_meta", props=lineage_props,
+            base, "custom_meta", props=custom_props,
             fstabs={"fstab.default": F2FS_INLINE_METADATA},
         )
 
         create_rom_vendor(
-            base, "sweet",
+            base, "other_device",
             props=make_props(**{
-                "ro.product.vendor.device": "sweet",
-                "ro.vendor.build.version.incremental": "lineage_sweet",
+                "ro.product.vendor.device": "other_device",
+                "ro.vendor.build.version.incremental": "custom_other",
             }),
         )
         create_rom_vendor(
@@ -467,24 +467,125 @@ class Beta6MultiRomTest(unittest.TestCase):
         self.assertEqual(values["HAL_KEYMASTER"], "hidl_4_0")
         self.assertEqual(values["UNLOCK_SUPPORTED"], "1")
 
-        sweet = str(base / "sweet")
+        other_device = str(base / "other_device")
         bad_inspect = subprocess.run(
-            [str(binary), "--inspect", sweet],
+            [str(binary), "--inspect", other_device],
             capture_output=True, text=True,
         )
         self.assertEqual(bad_inspect.returncode, 1)
         bad_check = subprocess.run(
-            [str(binary), "--check", sweet],
+            [str(binary), "--check", other_device],
             capture_output=True, text=True,
         )
         self.assertEqual(bad_check.returncode, 1)
         self.assertIn("J706F: profile rejected (", bad_check.stderr)
         bad_env = subprocess.run(
-            [str(binary), "--env", sweet],
+            [str(binary), "--env", other_device],
             capture_output=True, text=True,
         )
         self.assertEqual(bad_env.returncode, 1)
         self.assertIn("UNLOCK_SUPPORTED=0", bad_env.stdout)
+
+
+class VintfProfileTest(unittest.TestCase):
+    """Exercise the same --check path used for the offline vendor probe."""
+
+    def check_profile(self, km, gk, *, reason="", version="4.0",
+                      fragment="", missing=None, fstab=F2FS_INLINE):
+        manifest = f"""<manifest version="1.0" type="device">
+          <hal format="hidl">
+            <name>android.hardware.keymaster</name>
+            <transport>hwbinder</transport>{km}
+          </hal>
+          <hal format="hidl">
+            <name>android.hardware.gatekeeper</name>
+            <transport>hwbinder</transport>{gk}
+          </hal>
+        </manifest>"""
+        manifests = {"manifest.xml": manifest}
+        if fragment:
+            manifests["manifest/extra.xml"] = fragment
+        binaries = standard_binaries(version)
+        if missing:
+            del binaries[missing]
+        with tempfile.TemporaryDirectory() as tmp:
+            vendor = create_rom_vendor(
+                Path(tmp), "vendor", manifests=manifests, binaries=binaries,
+                fstabs={"fstab.qcom": fstab}, props=make_props(**{
+                    "ro.vendor.build.version.incremental": "custom_J706F",
+                    "ro.vendor.build.version.sdk": "37",
+                    "ro.vendor.build.version.release": "17",
+                }))
+            result = subprocess.run([get_cached_profile_tool(), "--check", vendor],
+                                    capture_output=True, text=True)
+        fields = dict(line.split("=", 1) for line in result.stdout.splitlines())
+        self.assertEqual(result.returncode, int(bool(reason)), result.stdout)
+        self.assertEqual(fields["reason"], reason)
+        self.assertEqual(fields["profile_id"], "custom_rom")
+        self.assertEqual(fields["unlock_supported"], "0" if reason else "1")
+        if not reason:
+            self.assertEqual(fields["hal_keymaster"], "hidl_" + version.replace(".", "_"))
+            self.assertEqual(fields["hal_gatekeeper"], "hidl_1_0")
+            self.assertEqual(fields["elf_verified"], "1")
+        elif reason.endswith("_hal_unknown"):
+            self.assertEqual(fields["elf_verified"], "0")
+        return fields
+
+    KM = "<fqname>@4.0::IKeymasterDevice/default</fqname>"
+    GK = "<fqname>@1.0::IGatekeeper/default</fqname>"
+
+    def test_sdk37_fqname_and_mixed_declarations(self):
+        for version in ("4.0", "4.1"):
+            km = self.KM.replace("4.0", version)
+            legacy_km = (f"<version>{version}</version><interface>"
+                         "<name>IKeymasterDevice</name><instance>default</instance></interface>")
+            legacy_gk = ("<version>1.0</version><interface>"
+                         "<name>IGatekeeper</name><instance>default</instance></interface>")
+            for left, right in ((km, self.GK), (legacy_km + km, self.GK),
+                                (km, legacy_gk + self.GK), (legacy_km + km, legacy_gk + self.GK),
+                                (f"<version>{version}</version>", "<version>1.0</version>"),
+                                (f"<version>{version}</version>" + km, self.GK)):
+                with self.subTest(km=left, gk=right):
+                    self.check_profile(left, right, version=version)
+
+    def test_wrong_interface_instance_or_version(self):
+        for fq, interface, version, reason in (
+                (self.KM, "IKeymasterDevice", "4.0", "keymaster_hal_unknown"),
+                (self.GK, "IGatekeeper", "1.0", "gatekeeper_hal_unknown")):
+            ver = f"<version>{version}</version>"
+            legacy = (f"{ver}<interface><name>{interface}</name>"
+                      "<instance>default</instance></interface>")
+            for bad in (fq.replace(interface, "IWrong"), fq.replace("default", "other"),
+                        fq.replace("default", "default/extra"), fq.replace("@", ""),
+                        fq.replace(version, "4.2"), ver + fq.replace("default", "other"),
+                        ver + fq.replace(interface, "IWrong"), "<version>4.1</version>" + fq,
+                        ver + "<fqname/>", ver + "<interface/>",
+                        ver + "<instance>other</instance>",
+                        legacy.replace(interface, "IWrong"), legacy.replace("default", "other"),
+                        legacy.replace("default", "other") + fq):
+                with self.subTest(hal=fq, bad=bad):
+                    self.check_profile(bad if fq == self.KM else self.KM,
+                                       bad if fq == self.GK else self.GK, reason=reason)
+
+    def test_conflicting_fragment_cannot_be_masked(self):
+        self.check_profile(self.KM, self.GK, fragment=hidl_manifest("4.1"),
+                           reason="keymaster_hal_unknown")
+
+    def test_unknown_hal_is_distinct_from_missing_elf(self):
+        fields = self.check_profile("<!-- " + self.KM + " -->", "",
+                                    reason="keymaster_hal_unknown")
+        self.assertEqual(fields["elf_verified"], "0")
+        for name in standard_binaries():
+            with self.subTest(missing=name):
+                fields = self.check_profile(self.KM, self.GK, missing=name,
+                                            reason="hal_elf_verification_failed")
+                self.assertEqual(fields["elf_verified"], "0")
+
+    def test_fqname_does_not_override_unsupported_encryption(self):
+        self.check_profile(self.KM, self.GK, fragment=KEYMINT_AIDL_MANIFEST,
+                           reason="keymint_aidl_not_yet_supported")
+        self.check_profile(self.KM, self.GK, fstab=F2FS_INLINE_METADATA,
+                           reason="metadata_encryption_not_yet_supported")
 
 
 if __name__ == "__main__":

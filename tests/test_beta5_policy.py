@@ -837,6 +837,7 @@ static std::string makePartitionUpdate(const std::string& name) {
     std::string inner("\x0a", 1);
     inner.push_back(static_cast<char>(name.size()));
     inner += name;
+    inner += std::string("\x3a\x24\x08\x01\x12\x20", 6) + std::string(32, 'H');
     std::string out("\x6a", 1);
     out.push_back(static_cast<char>(inner.size()));
     out += inner;
@@ -848,6 +849,9 @@ static void addValidOta(ZipArchive& zip, Package& package,
                         const std::string& partition = "boot") {
     std::string manifest("\x18\x80\x20", 3);
     manifest += makePartitionUpdate(partition);
+    for (const char* name : {"recovery", "dtbo", "vbmeta", "vbmeta_system",
+                             "product", "system", "system_ext", "vendor"})
+        manifest += makePartitionUpdate(name);
     std::string metadata = "CrAU";
     appendBe64(metadata, 2);
     appendBe64(metadata, manifest.size());
@@ -863,14 +867,15 @@ static void addValidOta(ZipArchive& zip, Package& package,
 }
 
 int main() {
+    std::string hashes;
     // Standard update-binary ZIP on J706F without lab mode.
     resetAllow();
     {
         ZipArchive zip;
         Package package;
-        std::vector<std::string> parts;
+        j706f::OtaPlan parts;
         addEntry(zip, UPDATE_BINARY_NAME, "updater");
-        assert(AllowControlledUpdater(&package, &zip, parts));
+        assert(AllowControlledUpdater(&package, &zip, parts, hashes));
         assert(hasLog(infos, "J706F: controlled update-binary ZIP allowed"));
         assert(errors.empty());
         assert(parts.empty());
@@ -882,9 +887,9 @@ int main() {
     {
         ZipArchive zip;
         Package package;
-        std::vector<std::string> parts;
+        j706f::OtaPlan parts;
         addEntry(zip, UPDATE_BINARY_NAME, "updater");
-        assert(!AllowControlledUpdater(&package, &zip, parts));
+        assert(!AllowControlledUpdater(&package, &zip, parts, hashes));
         assert(hasLog(errors, "J706F: ZIP installation denied on unexpected device"));
         assert(!hasLog(infos, "J706F: controlled update-binary ZIP allowed"));
         assert(parts.empty());
@@ -895,9 +900,9 @@ int main() {
     {
         ZipArchive zip;
         Package package;
-        std::vector<std::string> parts;
+        j706f::OtaPlan parts;
         addEntry(zip, "META-INF/com/google/android/updater-script", "ui_print");
-        assert(!AllowControlledUpdater(&package, &zip, parts));
+        assert(!AllowControlledUpdater(&package, &zip, parts, hashes));
         assert(!hasLog(infos, "J706F: controlled update-binary ZIP allowed"));
         assert(parts.empty());
     }
@@ -910,10 +915,10 @@ int main() {
             resetAllow();
             ZipArchive zip;
             Package package;
-            std::vector<std::string> parts;
+            j706f::OtaPlan parts;
             if (withBinary) addEntry(zip, UPDATE_BINARY_NAME, "updater");
             addEntry(zip, indicator, "indicator-bytes");
-            assert(!AllowControlledUpdater(&package, &zip, parts));
+            assert(!AllowControlledUpdater(&package, &zip, parts, hashes));
             assert(hasLog(errors, "J706F: unsupported OTA package layout"));
             assert(!hasLog(infos, "J706F: controlled update-binary ZIP allowed"));
             assert(parts.empty());
@@ -925,14 +930,14 @@ int main() {
     {
         ZipArchive zip;
         Package package;
-        std::vector<std::string> parts;
+        j706f::OtaPlan parts;
         addValidOta(zip, package, "J706F");
-        assert(AllowControlledUpdater(&package, &zip, parts));
+        assert(AllowControlledUpdater(&package, &zip, parts, hashes));
         assert(hasLog(infos, "J706F: controlled A/B payload.bin OTA allowed"));
         assert(!hasLog(infos, "J706F: OTA envelope verified, installation disabled"));
         assert(!hasLog(infos, "J706F: controlled update-binary ZIP allowed"));
         assert(errors.empty());
-        assert(parts.size() == 1 && parts[0] == "boot");
+        assert(parts.size() == 9 && parts[0].name == "boot");
     }
 
     // A valid A/B OTA envelope in lab mode stays read-only.
@@ -942,9 +947,9 @@ int main() {
     {
         ZipArchive zip;
         Package package;
-        std::vector<std::string> parts;
+        j706f::OtaPlan parts;
         addValidOta(zip, package, "J706F");
-        assert(!AllowControlledUpdater(&package, &zip, parts));
+        assert(!AllowControlledUpdater(&package, &zip, parts, hashes));
         assert(hasLog(infos, "J706F: OTA envelope verified, installation disabled"));
         assert(!hasLog(infos, "J706F: controlled A/B payload.bin OTA allowed"));
         assert(parts.empty());
@@ -955,9 +960,9 @@ int main() {
     {
         ZipArchive zip;
         Package package;
-        std::vector<std::string> parts;
+        j706f::OtaPlan parts;
         addValidOta(zip, package, "OTHER");
-        assert(!AllowControlledUpdater(&package, &zip, parts));
+        assert(!AllowControlledUpdater(&package, &zip, parts, hashes));
         assert(hasLog(errors, "J706F: OTA device mismatch"));
         assert(!hasLog(infos, "J706F: OTA envelope verified, installation disabled"));
         assert(!hasLog(infos, "J706F: controlled update-binary ZIP allowed"));
@@ -970,9 +975,9 @@ int main() {
         resetAllow();
         ZipArchive zip;
         Package package;
-        std::vector<std::string> parts;
+        j706f::OtaPlan parts;
         addValidOta(zip, package, "J706F", bad);
-        assert(!AllowControlledUpdater(&package, &zip, parts));
+        assert(!AllowControlledUpdater(&package, &zip, parts, hashes));
         assert(hasLog(errors, "J706F: invalid OTA payload"));
         assert(!hasLog(infos, "J706F: controlled A/B payload.bin OTA allowed"));
         assert(parts.empty());
@@ -981,7 +986,7 @@ int main() {
     {
         ZipArchive zip;
         Package package;
-        std::vector<std::string> parts;
+        j706f::OtaPlan parts;
         addValidOta(zip, package, "J706F", "boot");
         // Duplicate boot PartitionUpdate.
         zip.entries["payload.bin"].bytes = std::string();
@@ -1001,7 +1006,7 @@ int main() {
         addEntry(zip, AB_OTA, makeOtaProps(payload, metadata));
         addEntry(zip, "META-INF/com/android/metadata",
                  "ota-type=AB\npre-device=J706F\n");
-        assert(!AllowControlledUpdater(&package, &zip, parts));
+        assert(!AllowControlledUpdater(&package, &zip, parts, hashes));
         assert(hasLog(errors, "J706F: invalid OTA payload"));
         assert(parts.empty());
     }
@@ -1014,11 +1019,11 @@ int main() {
         resetAllow();
         ZipArchive zip;
         Package package;
-        std::vector<std::string> parts;
+        j706f::OtaPlan parts;
         addValidOta(zip, package, "J706F");
         zip.entries["META-INF/com/android/metadata"].bytes =
             "ota-type=AB\npre-device=J706F\n" + std::string(extra);
-        assert(!AllowControlledUpdater(&package, &zip, parts));
+        assert(!AllowControlledUpdater(&package, &zip, parts, hashes));
         assert(hasLog(errors, "J706F: unsupported OTA package layout"));
         assert(parts.empty());
     }
@@ -1027,11 +1032,11 @@ int main() {
         resetAllow();
         ZipArchive zip;
         Package package;
-        std::vector<std::string> parts;
+        j706f::OtaPlan parts;
         addValidOta(zip, package, "J706F");
         zip.entries["META-INF/com/android/metadata"].bytes =
             "ota-type=AB\npre-device=J706F\n" + std::string(extra);
-        assert(!AllowControlledUpdater(&package, &zip, parts));
+        assert(!AllowControlledUpdater(&package, &zip, parts, hashes));
         assert(hasLog(errors, "J706F: OTA requires installed device state"));
         assert(parts.empty());
     }
@@ -1040,10 +1045,10 @@ int main() {
     {
         ZipArchive zip;
         Package package;
-        std::vector<std::string> parts;
+        j706f::OtaPlan parts;
         addValidOta(zip, package, "J706F");
         package.data.back() = 'Q';
-        assert(!AllowControlledUpdater(&package, &zip, parts));
+        assert(!AllowControlledUpdater(&package, &zip, parts, hashes));
         assert(hasLog(errors, "J706F: invalid OTA payload"));
         assert(parts.empty());
     }
@@ -1051,10 +1056,10 @@ int main() {
     {
         ZipArchive zip;
         Package package;
-        std::vector<std::string> parts;
+        j706f::OtaPlan parts;
         addValidOta(zip, package, "J706F");
         zip.entries["payload.bin"].method = 1;
-        assert(!AllowControlledUpdater(&package, &zip, parts));
+        assert(!AllowControlledUpdater(&package, &zip, parts, hashes));
         assert(hasLog(errors, "J706F: invalid OTA payload"));
         assert(parts.empty());
     }
@@ -1063,7 +1068,7 @@ int main() {
     {
         ZipArchive zip;
         Package package;
-        std::vector<std::string> parts;
+        j706f::OtaPlan parts;
         addValidOta(zip, package, "J706F");
         const std::string manifest("\x18\x80\x20", 3);
         std::string metadata = "CrAU";
@@ -1079,7 +1084,7 @@ int main() {
         addEntry(zip, AB_OTA, makeOtaProps(payload, metadata));
         addEntry(zip, "META-INF/com/android/metadata",
                  "ota-type=AB\npre-device=J706F\n");
-        assert(!AllowControlledUpdater(&package, &zip, parts));
+        assert(!AllowControlledUpdater(&package, &zip, parts, hashes));
         assert(hasLog(errors, "J706F: invalid OTA payload"));
         assert(parts.empty());
     }
@@ -1089,10 +1094,10 @@ int main() {
     {
         ZipArchive zip;
         Package package;
-        std::vector<std::string> parts;
+        j706f::OtaPlan parts;
         addValidOta(zip, package, "J706F");
         addEntry(zip, UPDATE_BINARY_NAME, "updater");
-        assert(!AllowControlledUpdater(&package, &zip, parts));
+        assert(!AllowControlledUpdater(&package, &zip, parts, hashes));
         assert(hasLog(errors, "J706F: unsupported OTA package layout"));
         assert(!hasLog(infos, "J706F: controlled update-binary ZIP allowed"));
         assert(parts.empty());
@@ -1214,16 +1219,19 @@ enum { INSTALL_SUCCESS, INSTALL_ERROR };
 #define LOGERR(...) ((void)0)
 
 static std::string events;
-static bool preOk, postOk, unlockOk, relockOk, setupOk, markOk, activateOk;
+static bool preOk, postOk, unlockOk, relockOk, setupOk, markOk, activateOk, intact = true;
 static bool EnforceProtectedPartitionsRo() {
     const bool first = events.empty();
     events += first ? "pre " : "post ";
     return first ? preOk : postOk;
 }
 
+#include "OtaProfiles.h"
 namespace j706f {
 struct OtaSlotTransaction {
-    bool begin(const std::vector<std::string>&, std::string*) {
+    std::string token() const { return "test"; }
+    bool retainedIntact() const { return intact; }
+    bool begin(const OtaPlan&, std::string*) {
         events += "mark ";
         return markOk;
     }
@@ -1247,7 +1255,7 @@ struct ScopedOtaSlotUnlock {
 
 // The patch contains only fragments of the executor. Simulate its setup
 // return so the real wrapper must handle failures before a child exists.
-static int Execute_Update_Binary(const char*, int*, zip_type) {
+static int Execute_Update_Binary(const char*, int*, zip_type, const std::string&, const std::string&) {
     events += "setup ";
     return setupOk ? INSTALL_SUCCESS : INSTALL_ERROR;
 }
@@ -1258,7 +1266,7 @@ int main() {
     auto run = [](zip_type type, int expected, const char* trace) {
         events.clear();
         int wipe = 0;
-        assert(Run_Update_Binary("test.zip", &wipe, type, {"boot_b"}) == expected);
+        assert(Run_Update_Binary("test.zip", &wipe, type, {{"boot_b", 1, "mock"}}, "hashes") == expected);
         assert(events == trace);
     };
     preOk = postOk = unlockOk = relockOk = setupOk = markOk = activateOk = true;
@@ -1285,6 +1293,9 @@ int main() {
     relockOk = false;
     run(AB_OTA_ZIP_TYPE, INSTALL_ERROR, ota);
     relockOk = true;
+    intact = false;
+    run(AB_OTA_ZIP_TYPE, INSTALL_ERROR, ota);
+    intact = true;
     postOk = false;
     run(AB_OTA_ZIP_TYPE, INSTALL_ERROR, ota);
 }
