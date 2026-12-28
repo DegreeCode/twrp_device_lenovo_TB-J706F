@@ -39,6 +39,8 @@ RELEASES = {
                               has_guarded_activation=True),
     'v1.1.3': ReleaseFeatures(has_thermal=True, has_korean=True, has_v1_1_ota_and_media=True,
                               has_guarded_activation=True),
+    'v1.1.4': ReleaseFeatures(has_thermal=True, has_korean=True, has_v1_1_ota_and_media=True,
+                              has_guarded_activation=True),
 }
 
 
@@ -172,9 +174,15 @@ def check_health(files):
     print('Verified Health HAL 2.1 startup and service definition.')
 
 
-def check_usb(files):
+def check_usb(files, version):
     rc = files['init.recovery.qcom.rc']
-    require(rc == (ROOT / 'recovery/root/init.recovery.qcom.rc').read_bytes(), 'device init')
+    if version == 'v1.1.4':
+        require(rc == (ROOT / 'recovery/root/init.recovery.qcom.rc').read_bytes(), 'device init')
+    else:
+        # Earlier releases removed f2 in the device rc, after the common init action.
+        require(hashlib.sha256(rc).hexdigest() ==
+                'dfd03cfe70e4b18e57787ebc6ac52e3a3621a0defd7ac7c0dd5839e222d1c32a',
+                'legacy device init')
     require(b'libtwrpmtp-ffs.so' in files['system/bin/recovery'], 'MTP linkage')
     for entry in (b'functions/mtp.gs0', b'functions/ffs.adb', b'sys.usb.config=mtp,adb',
                   b'sys.usb.ffs.ready=1', b'idProduct 0x4EE2', b'configs/b.1/f2'):
@@ -183,6 +191,19 @@ def check_usb(files):
         require(('sys.usb.config=' + mode).encode() in files['system/etc/init/hw/init.rc'],
                 'missing USB mode ' + mode)
     print('Verified MTP with ADB, sideload, fastboot and the USB OTG mount policy.')
+
+
+def check_mtp_reconnect(files):
+    init = files['system/etc/init/hw/init.rc']
+    require(b'rm /config/usb_gadget/g1/configs/b.1/f2\n'
+            b'    rm /config/usb_gadget/g1/configs/b.1/f1\n'
+            b'    setprop sys.usb.state none' in init, 'incomplete configfs teardown')
+    mtp = files.get('system/lib64/libtwrpmtp-ffs.so', b'')
+    for marker in (b'J706F: reporting internal MTP storage as read-only',
+                   b'J706F: retrying MTP transport after start failure'):
+        require(marker in mtp, 'missing MTP marker ' + marker.decode())
+    require(b'J706F: USB transition to ' in files['system/bin/recovery'],
+            'missing USB configuration handshake')
 
 
 def check_vendor_pins(files, filename, expected_count=30):
@@ -350,7 +371,9 @@ def check_ramdisk(files, version, scratch):
     check_clock(files)
     check_health(files)
     check_security_stack(files)
-    check_usb(files)
+    check_usb(files, version)
+    if version == 'v1.1.4':
+        check_mtp_reconnect(files)
     check_dynamic_partitions(files, writable_media=features.has_v1_1_ota_and_media)
     require('system/etc/twrp.flags' not in files, 'unexpected mount overrides')
     props = files['prop.default']
@@ -390,7 +413,7 @@ def check_ramdisk(files, version, scratch):
                 "missing controlled A/B OTA policy")
     if features.has_guarded_activation:
         check_ota_activation(files)
-    if version == 'v1.1.3':
+    if version in ('v1.1.3', 'v1.1.4'):
         for marker in (b'J706F: unverified S630601 firmware or retained AVB chain',
                        b'J706F: retained OTA partitions changed or unlocked'):
             require(marker in recovery, 'missing stock-dependent OTA guard')
@@ -447,7 +470,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=RELEASES, default='v1.1.3')
+    parser.add_argument('--version', choices=RELEASES, default='v1.1.4')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:

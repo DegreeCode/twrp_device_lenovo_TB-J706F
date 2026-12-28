@@ -118,6 +118,22 @@ index 0078524..fe058c4 100644
  		return 0;
  	}
  	return -1;
+diff --git a/etc/init.rc b/etc/init.rc
+index 5c13ef7..5102fd0 100644
+--- a/etc/init.rc
++++ b/etc/init.rc
+@@ -188,8 +188,10 @@ on property:sys.usb.config=none && property:sys.usb.configfs=1
+     stop adbd
+     stop fastbootd
+     setprop sys.usb.ffs.ready 0
++    # Complete teardown of both MTP+ADB functions before acknowledging none.
++    rm /config/usb_gadget/g1/configs/b.1/f2
+     rm /config/usb_gadget/g1/configs/b.1/f1
+-    setprop sys.usb.state ${sys.usb.config}
++    setprop sys.usb.state none
+
+ on property:sys.usb.config=sideload && property:sys.usb.ffs.ready=1 && property:sys.usb.configfs=1
+     write /config/usb_gadget/g1/idProduct 0xD001
 diff --git a/gui/action.cpp b/gui/action.cpp
 index 0d09400..5f106cb 100755
 --- a/gui/action.cpp
@@ -186,34 +202,297 @@ index 0d09400..5f106cb 100755
 
  int GUIAction::checkforapp(std::string arg __unused)
 diff --git a/mtp/ffs/MtpDevHandle.cpp b/mtp/ffs/MtpDevHandle.cpp
-index e22ba55..d843c83 100644
+index e22ba55..89a5b14 100644
 --- a/mtp/ffs/MtpDevHandle.cpp
 +++ b/mtp/ffs/MtpDevHandle.cpp
-@@ -60,7 +60,10 @@ int MtpDevHandle::sendEvent(mtp_event me) {
+@@ -31,7 +31,13 @@
+
+ #include "MtpDevHandle.h"
+
++#ifdef USB_MTP_DEVICE
++#define STRINGIFY(x) #x
++#define EXPAND(x) STRINGIFY(x)
++constexpr char mtp_dev_path[] = EXPAND(USB_MTP_DEVICE);
++#else
+ constexpr char mtp_dev_path[] = "/dev/mtp_usb";
++#endif
+
+ MtpDevHandle::MtpDevHandle(int controlFd) {
+ 	mFd.reset(controlFd);
+@@ -40,11 +46,11 @@ MtpDevHandle::MtpDevHandle(int controlFd) {
+ MtpDevHandle::~MtpDevHandle() {}
+
+ int MtpDevHandle::read(void *data, size_t len) {
+-	return ::read(mFd, data, len);
++	return TEMP_FAILURE_RETRY(::read(mFd, data, len));
+ }
+
+ int MtpDevHandle::write(const void *data, size_t len) {
+-	return ::write(mFd, data, len);
++	return TEMP_FAILURE_RETRY(::write(mFd, data, len));
+ }
+
+ int MtpDevHandle::receiveFile(mtp_file_range mfr, bool) {
+@@ -60,7 +66,9 @@ int MtpDevHandle::sendEvent(mtp_event me) {
  }
 
  int MtpDevHandle::start(bool /* ptp */) {
 -	mFd.reset(TEMP_FAILURE_RETRY(open(mtp_dev_path, O_RDWR)));
-+	// The legacy gadget is exclusive. The server already opened it
-+	// for both directions. Only reopen after close() on disconnect.
++	// The legacy gadget is exclusive. Own just one fd per connection.
 +	if (mFd.get() >= 0) return 0;
 +	mFd.reset(TEMP_FAILURE_RETRY(open(mtp_dev_path, O_RDWR | O_CLOEXEC)));
  	if (mFd == -1) return -1;
  	return 0;
  }
+diff --git a/mtp/ffs/MtpServer.cpp b/mtp/ffs/MtpServer.cpp
+index 2a9e305..bed4f92 100755
+--- a/mtp/ffs/MtpServer.cpp
++++ b/mtp/ffs/MtpServer.cpp
+@@ -150,7 +150,7 @@ void MtpServer::removeStorage(MtpStorage* storage) {
+
+ MtpStorage* MtpServer::getStorage(MtpStorageID id) {
+ 	if (id == 0)
+-		return mStorages[0];
++		return mStorages.empty() ? nullptr : mStorages[0];
+ 	for (MtpStorage *storage : mStorages) {
+ 		if (storage->getStorageID() == id)
+ 			return storage;
+@@ -164,22 +164,24 @@ bool MtpServer::hasStorage(MtpStorageID id) {
+ 	return (getStorage(id) != nullptr);
+ }
+
+-void MtpServer::run() {
++bool MtpServer::run() {
+ 	if (mHandle->start(mPtp)) {
+-		MTPE("Failed to start usb driver!\n");
++		MTPE("J706F: retrying MTP transport after start failure (%d)\n", errno);
+ 		mHandle->close();
+-        int controlFd = open(FFS_MTP_EP0, O_RDWR);
+-        bool ffs_ok = access(FFS_MTP_EP0, W_OK) == 0;
+-        if (ffs_ok) {
+-            bool aio_compat = android::base::GetBoolProperty("sys.usb.ffs.aio_compat", false);
+-            mHandle = aio_compat ? new MtpFfsCompatHandle(controlFd) : new MtpFfsHandle(controlFd);
+-            mHandle->writeDescriptors(mPtp);
+-        } else {
+-            mHandle = new MtpDevHandle(controlFd);
+-        }
+-		return;
++		// Reuse the legacy handle. FunctionFS needs a new control fd.
++		if (access(FFS_MTP_EP0, W_OK) == 0) {
++			int fd = TEMP_FAILURE_RETRY(open(FFS_MTP_EP0, O_RDWR | O_CLOEXEC));
++			if (fd >= 0) {
++				delete mHandle;
++				bool compat = android::base::GetBoolProperty("sys.usb.ffs.aio_compat", false);
++				mHandle = compat ? new MtpFfsCompatHandle(fd) : new MtpFfsHandle(fd);
++				mHandle->writeDescriptors(mPtp);
++			}
++		}
++		return false;
+ 	}
+
++	bool received = false;
+ 	while (1) {
+ 		int ret = mRequest.read(mHandle);
+ 		if (ret < 0) {
+@@ -190,8 +192,14 @@ void MtpServer::run() {
+ 			}
+ 			break;
+ 		}
++		received = true;
+ 		MtpOperationCode operation = mRequest.getOperationCode();
+ 		MtpTransactionID transaction = mRequest.getTransactionID();
++		{
++			// The inotify thread must not read a partially received request.
++			std::lock_guard<std::mutex> lock(mEventMutex);
++			mEvent.setTransactionID(transaction);
++		}
+
+ 		MTPD("operation: %s\n", MtpDebug::getOperationCodeName(operation));
+ 		// FIXME need to generalize this
+@@ -247,6 +255,10 @@ void MtpServer::run() {
+ 		}
+ 	}
+
++	// Unplugging does not guarantee a CloseSession request. Stop events
++	// before closing the handle and discard any pending upload state.
++	doCloseSession();
++
+ 	// commit any open edits
+ 	int count = mObjectEditList.size();
+ 	for (int i = 0; i < count; i++) {
+@@ -257,6 +269,7 @@ void MtpServer::run() {
+ 	mObjectEditList.clear();
+
+ 	mHandle->close();
++	return received;
+ }
+
+ void MtpServer::sendObjectAdded(MtpObjectHandle handle) {
+@@ -295,9 +308,9 @@ void MtpServer::sendObjectInfoChanged(MtpObjectHandle handle) {
+ }
+
+ void MtpServer::sendEvent(MtpEventCode code, uint32_t param1) {
++	std::lock_guard<std::mutex> lock(mEventMutex);
+ 	if (mSessionOpen) {
+ 		mEvent.setEventCode(code);
+-		mEvent.setTransactionID(mRequest.getTransactionID());
+ 		mEvent.setParameter(1, param1);
+ 		if (mEvent.write(mHandle))
+ 			MTPE("Mtp send event failed: %s\n", strerror(errno));
+@@ -514,6 +527,7 @@ MtpResponseCode MtpServer::doGetDeviceInfo() {
+ }
+
+ MtpResponseCode MtpServer::doOpenSession() {
++	std::lock_guard<std::mutex> lock(mEventMutex);
+ 	if (mSessionOpen) {
+ 		mResponse.setParameter(1, mSessionID);
+ 		return MTP_RESPONSE_SESSION_ALREADY_OPEN;
+@@ -528,11 +542,16 @@ MtpResponseCode MtpServer::doOpenSession() {
+ }
+
+ MtpResponseCode MtpServer::doCloseSession() {
+-	if (!mSessionOpen)
+-		return MTP_RESPONSE_SESSION_NOT_OPEN;
++	std::lock_guard<std::mutex> lock(mEventMutex);
++	const bool wasOpen = mSessionOpen;
+ 	mSessionID = 0;
+ 	mSessionOpen = false;
+-	return MTP_RESPONSE_OK;
++	mSendObjectHandle = kInvalidObjectHandle;
++	mSendObjectFormat = 0;
++	mSendObjectFilePath.set("");
++	mSendObjectFileSize = 0;
++	mSendObjectModifiedTime = 0;
++	return wasOpen ? MTP_RESPONSE_OK : MTP_RESPONSE_SESSION_NOT_OPEN;
+ }
+
+ MtpResponseCode MtpServer::doGetStorageIDs() {
+@@ -924,6 +943,9 @@ MtpResponseCode MtpServer::doSendObjectInfo() {
+ 	if (!storage)
+ 		return MTP_RESPONSE_INVALID_STORAGE_ID;
+
++	if (storage->getAccessCapability() != MTP_STORAGE_READ_WRITE)
++		return MTP_RESPONSE_STORE_READ_ONLY;
++
+ 	// special case the root
+ 	if (parent == MTP_PARENT_ROOT) {
+ 		path.set(storage->getPath());
+diff --git a/mtp/ffs/MtpServer.h b/mtp/ffs/MtpServer.h
+index 4bc07cd..516bb81 100755
+--- a/mtp/ffs/MtpServer.h
++++ b/mtp/ffs/MtpServer.h
+@@ -54,6 +54,7 @@ private:
+ 	MtpSessionID		mSessionID;
+ 	// true if we have an open session and mSessionID is valid
+ 	bool				mSessionOpen;
++	std::mutex			mEventMutex;
+
+ 	MtpRequestPacket	mRequest;
+ 	MtpDataPacket		mData;
+@@ -109,7 +110,7 @@ public:
+ 	void				addStorage(MtpStorage* storage);
+ 	void				removeStorage(MtpStorage* storage);
+
+-	void				run();
++	bool				run();
+
+ 	void				sendObjectAdded(MtpObjectHandle handle);
+ 	void				sendObjectRemoved(MtpObjectHandle handle);
+diff --git a/mtp/ffs/MtpStorage.cpp b/mtp/ffs/MtpStorage.cpp
+index 8c67b5b..441bdcc 100755
+--- a/mtp/ffs/MtpStorage.cpp
++++ b/mtp/ffs/MtpStorage.cpp
+@@ -98,6 +98,12 @@ int MtpStorage::getFileSystemType() const {
+ }
+
+ int MtpStorage::getAccessCapability() const {
++	// The internal bind mount is read-only. Removable storage IDs can
++	// change with discovery order, so identify the actual exported root.
++	if (strcmp(getPath(), "/sdcard") == 0) {
++		MTPD("J706F: reporting internal MTP storage as read-only\n");
++		return MTP_STORAGE_READ_ONLY_WITHOUT_DELETE;
++	}
+ 	return MTP_STORAGE_READ_WRITE;
+ }
+
 diff --git a/mtp/ffs/mtp_MtpServer.cpp b/mtp/ffs/mtp_MtpServer.cpp
-index ce890d1..80eb309 100755
+index ce890d1..2d0750a 100755
 --- a/mtp/ffs/mtp_MtpServer.cpp
 +++ b/mtp/ffs/mtp_MtpServer.cpp
-@@ -74,7 +74,7 @@ void twmtp_MtpServer::start()
- 		MTPD("Opening FFS EPO\n");
- 		controlFd = open(FFS_MTP_EP0, O_RDWR);
- 	} else {
+@@ -51,37 +51,18 @@ void twmtp_MtpServer::set_device_info() {
+
+ void twmtp_MtpServer::start()
+ {
+-	int controlFd = 0;
+-
+-	usePtp =  false;
+-	IMtpDatabase* mtpdb = new IMtpDatabase();
+-	MTPD("launching server\n");
+-		/* Sleep for a bit before we open the MTP USB device because some
+-		 * devices are not ready due to the kernel not responding to our
+-		 * sysfs requests right away.
+-		 */
+-		usleep(800000);
+-#ifdef USB_MTP_DEVICE
+-#define STRINGIFY(x) #x
+-#define EXPAND(x) STRINGIFY(x)
+-		const char* mtp_device = EXPAND(USB_MTP_DEVICE);
+-		MTPI("Using '%s' for MTP device.\n", EXPAND(USB_MTP_DEVICE));
+-#else
+-		const char* mtp_device = "/dev/mtp_usb";
+-#endif
+-	bool ffs_ok = access(FFS_MTP_EP0, W_OK) == 0;
+-	if (ffs_ok) {
+-		MTPD("Opening FFS EPO\n");
+-		controlFd = open(FFS_MTP_EP0, O_RDWR);
+-	} else {
 -		controlFd = open(mtp_device, O_WRONLY);
-+		controlFd = TEMP_FAILURE_RETRY(open(mtp_device, O_RDWR | O_CLOEXEC));
+-	}
+-	if (controlFd < 0) {
+-		MTPE("could not open MTP driver, errno: %d\n", errno);
+-		return;
++	int controlFd = -1;
++	usePtp = false;
++	// The legacy handle opens /dev/mtp_usb in start(), including retries
++	// if the kernel has not finished creating the device node yet.
++	if (access(FFS_MTP_EP0, W_OK) == 0) {
++		controlFd = TEMP_FAILURE_RETRY(open(FFS_MTP_EP0, O_RDWR | O_CLOEXEC));
++		if (controlFd < 0) {
++			MTPE("could not open MTP FunctionFS, errno: %d\n", errno);
++			return;
++		}
  	}
- 	if (controlFd < 0) {
- 		MTPE("could not open MTP driver, errno: %d\n", errno);
+-		MTPD("MTP fd: %d\n", controlFd);
+-
++	IMtpDatabase* mtpdb = new IMtpDatabase();
+ 	server = new MtpServer(mtpdb,\
+ 		controlFd,\
+ 		usePtp,\
+@@ -97,10 +78,12 @@ void twmtp_MtpServer::start()
+ 	ThreadPtr mtpptr = &twmtp_MtpServer::mtppipe_thread;
+ 	PThreadPtr p = *(PThreadPtr*)&mtpptr;
+ 	pthread_create(&thread, NULL, p, this);
+-	// This loop restarts the MTP process if the device is unplugged and replugged in
++	// Reopen promptly after traffic, but back off on repeated failures.
++	unsigned retryUs = 50000;
+ 	while (true) {
+-		server->run();
+-		usleep(800000);
++		if (server->run()) retryUs = 50000;
++		usleep(retryUs);
++		if (retryUs < 800000) retryUs *= 2;
+ 	}
+ }
+
+@@ -190,7 +173,7 @@ int twmtp_MtpServer::mtppipe_thread(void)
+ 	int read_count;
+ 	struct mtpmsg mtp_message;
+ 	while (1) {
+-		read_count = ::read(mtp_read_pipe, &mtp_message, sizeof(mtp_message));
++		read_count = TEMP_FAILURE_RETRY(::read(mtp_read_pipe, &mtp_message, sizeof(mtp_message)));
+ 		MTPD("read %i from mtppipe\n", read_count);
+ 		if (read_count == sizeof(mtp_message)) {
+ 			if (mtp_message.message_type == MTP_MESSAGE_ADD_STORAGE) {
 diff --git a/openrecoveryscript.cpp b/openrecoveryscript.cpp
 index c2ff0fe..546edc0 100755
 --- a/openrecoveryscript.cpp
@@ -543,10 +822,18 @@ index 184cb16..1ccb447 100755
  }
 
 diff --git a/partitionmanager.cpp b/partitionmanager.cpp
-index 2766b4c..9fc5855 100755
+index 2766b4c..f3ff733 100755
 --- a/partitionmanager.cpp
 +++ b/partitionmanager.cpp
-@@ -62,6 +62,8 @@
+@@ -26,6 +26,7 @@
+ #include <vector>
+ #include <dirent.h>
+ #include <time.h>
++#include <chrono>
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <grp.h>
+@@ -62,6 +63,8 @@
  #include "variables.h"
  #include "twcommon.h"
  #include "partitions.hpp"
@@ -555,7 +842,15 @@ index 2766b4c..9fc5855 100755
  #include "data.hpp"
  #include "startupArgs.hpp"
  #include "twrp-functions.hpp"
-@@ -263,7 +265,48 @@ void inline Process_Keymaster_Version(TWPartition *ven, bool Display_Error) {
+@@ -130,6 +133,7 @@ std::string additional_fstab = "/etc/additional.fstab";
+
+ TWPartitionManager::TWPartitionManager(void) {
+ 	mtp_was_enabled = false;
++	mtppid = 0;
+ 	mtp_write_fd = -1;
+ 	uevent_pfd.fd = -1;
+ 	stop_backup.set_value(0);
+@@ -263,7 +267,48 @@ void inline Process_Keymaster_Version(TWPartition *ven, bool Display_Error) {
  	android::base::SetProperty(TW_KEYMASTER_VERSION_PROP, version.c_str());
  }
 
@@ -604,7 +899,7 @@ index 2766b4c..9fc5855 100755
  	FILE *fstabFile;
  	char fstab_line[MAX_FSTAB_LINE_LENGTH];
  	bool parse_userdata = false;
-@@ -956,6 +999,14 @@ bool TWPartitionManager::Backup_Partition(PartitionSettings *part_settings) {
+@@ -956,6 +1001,14 @@ bool TWPartitionManager::Backup_Partition(PartitionSettings *part_settings) {
  		if (!part_settings->adbbackup && part_settings->generate_digest) {
  			if (!twrpDigestDriver::Make_Digest(Full_Filename))
  				goto backup_error;
@@ -619,7 +914,7 @@ index 2766b4c..9fc5855 100755
  		}
 
  		if (part_settings->Part->Has_SubPartition) {
-@@ -1068,7 +1119,7 @@ int TWPartitionManager::Cancel_Backup() {
+@@ -1068,7 +1121,7 @@ int TWPartitionManager::Cancel_Backup() {
 
  int TWPartitionManager::Run_Backup(bool adbbackup) {
  	PartitionSettings part_settings;
@@ -628,7 +923,7 @@ index 2766b4c..9fc5855 100755
  	string Backup_Name, Backup_List, backup_path;
  	unsigned long long total_bytes = 0, free_space = 0;
  	TWPartition* storage = NULL;
-@@ -1095,11 +1146,10 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
+@@ -1095,11 +1148,10 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
  	if (!Mount_Current_Storage(true))
  		return false;
 
@@ -644,7 +939,7 @@ index 2766b4c..9fc5855 100755
 
  	DataManager::GetValue(TW_BACKUPS_FOLDER_VAR, part_settings.Backup_Folder);
  	DataManager::GetValue(TW_BACKUP_NAME, Backup_Name);
-@@ -1181,7 +1231,7 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
+@@ -1181,7 +1233,7 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
  		disable_free_space_check = true;
 
  	if (!disable_free_space_check) {
@@ -653,7 +948,7 @@ index 2766b4c..9fc5855 100755
  			// We require an extra 32MB just in case
  			gui_err("no_space=Not enough free space on storage.");
  			return false;
-@@ -1205,13 +1255,22 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
+@@ -1205,13 +1257,22 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
  		}
  	}
 
@@ -677,7 +972,7 @@ index 2766b4c..9fc5855 100755
  		backup_path = Backup_List.substr(start_pos, end_pos - start_pos);
  		part_settings.Part = Find_Partition_By_Path(backup_path);
  		if (part_settings.Part != NULL) {
-@@ -1224,6 +1283,11 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
+@@ -1224,6 +1285,11 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
  		end_pos = Backup_List.find(";", start_pos);
  	}
 
@@ -689,7 +984,7 @@ index 2766b4c..9fc5855 100755
  	// Average BPS
  	if (part_settings.img_time == 0)
  		part_settings.img_time = 1;
-@@ -1346,9 +1410,25 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
+@@ -1346,9 +1412,25 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
  	gui_msg("restore_started=[RESTORE STARTED]");
  	gui_msg(Msg("restore_folder=Restore folder: '{1}'")(Restore_Name));
 
@@ -717,7 +1012,7 @@ index 2766b4c..9fc5855 100755
  	DataManager::GetValue(TW_SKIP_DIGEST_CHECK_VAR, check_digest);
  	if (check_digest > 0) {
  		// Check Digest files first before restoring to ensure that all of them match before starting a restore
-@@ -1359,6 +1439,33 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
+@@ -1359,6 +1441,33 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
  	}
  	gui_msg("calc_restore=Calculating restore details...");
  	DataManager::GetValue("tw_restore_selected", Restore_List);
@@ -751,7 +1046,7 @@ index 2766b4c..9fc5855 100755
 
  	if (!Restore_List.empty()) {
  		end_pos = Restore_List.find(";", start_pos);
-@@ -1372,12 +1479,28 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
+@@ -1372,12 +1481,28 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
  				}
 
  				string Full_Filename = part_settings.Backup_Folder + "/" + part_settings.Part->Backup_FileName;
@@ -781,7 +1076,7 @@ index 2766b4c..9fc5855 100755
  					return false;
  				part_settings.partition_count++;
  				part_settings.total_restore_size += part_settings.Part->Get_Restore_Size(&part_settings);
-@@ -1576,6 +1699,12 @@ int TWPartitionManager::Wipe_By_Path(string Path) {
+@@ -1576,6 +1701,12 @@ int TWPartitionManager::Wipe_By_Path(string Path) {
  	bool found = false;
  	string Local_Path = TWFunc::Get_Root_Path(Path);
 
@@ -794,7 +1089,7 @@ index 2766b4c..9fc5855 100755
  	if (Local_Path == "/system")
  		Local_Path = Get_Android_Root_Path();
  	if (Path == "/cache") {
-@@ -1621,6 +1750,12 @@ int TWPartitionManager::Wipe_By_Path(string Path, string New_File_System) {
+@@ -1621,6 +1752,12 @@ int TWPartitionManager::Wipe_By_Path(string Path, string New_File_System) {
  	bool found = false;
  	string Local_Path = TWFunc::Get_Root_Path(Path);
 
@@ -807,7 +1102,7 @@ index 2766b4c..9fc5855 100755
  	// Iterate through all partitions
  	for (iter = Partitions.begin(); iter != Partitions.end(); iter++) {
  		if ((*iter)->Mount_Point == Local_Path || (!(*iter)->Symlink_Mount_Point.empty() && (*iter)->Symlink_Mount_Point == Local_Path)) {
-@@ -1641,29 +1776,17 @@ int TWPartitionManager::Wipe_By_Path(string Path, string New_File_System) {
+@@ -1641,29 +1778,17 @@ int TWPartitionManager::Wipe_By_Path(string Path, string New_File_System) {
  }
 
  int TWPartitionManager::Factory_Reset(void) {
@@ -847,7 +1142,7 @@ index 2766b4c..9fc5855 100755
  }
 
  int TWPartitionManager::Wipe_Dalvik_Cache(void) {
-@@ -1760,32 +1883,17 @@ int TWPartitionManager::Wipe_Android_Secure(void) {
+@@ -1760,32 +1885,17 @@ int TWPartitionManager::Wipe_Android_Secure(void) {
  }
 
  int TWPartitionManager::Format_Data(void) {
@@ -889,7 +1184,7 @@ index 2766b4c..9fc5855 100755
  }
 
  int TWPartitionManager::Wipe_Media_From_Data(void) {
-@@ -2221,7 +2329,12 @@ int TWPartitionManager::Decrypt_Device(string Password, int user_id) {
+@@ -2221,7 +2331,12 @@ int TWPartitionManager::Decrypt_Device(string Password, int user_id) {
  	}
  	return 0;
  #else
@@ -903,7 +1198,92 @@ index 2766b4c..9fc5855 100755
  	return -1;
  #endif
  	return 1;
-@@ -2832,6 +2945,22 @@ void TWPartitionManager::Add_All_MTP_Storage(void) {
+@@ -2769,33 +2884,57 @@ TWPartition *TWPartitionManager::Get_Default_Storage_Partition()
+ 	return res;
+ }
+
++// ROW uses configfs. Wait for init to detach the old gadget and reset
++// FunctionFS before requesting the next mode. Never wait indefinitely.
++static bool SetJ706FUsbConfig(const std::string& target) {
++	using android::base::GetProperty;
++	using android::base::SetProperty;
++	using android::base::WaitForProperty;
++	const auto timeout = std::chrono::milliseconds(3000);
++	if (GetProperty("sys.usb.config", "") == target &&
++	    GetProperty("sys.usb.state", "") == target &&
++	    GetProperty("sys.usb.ffs.ready", "") == "1")
++		return true;
++	if (SetProperty("sys.usb.config", "none") &&
++	    WaitForProperty("sys.usb.state", "none", timeout) &&
++	    SetProperty("sys.usb.config", target) &&
++	    WaitForProperty("sys.usb.state", target, timeout))
++		return true;
++
++	LOGERR("J706F: USB transition to %s failed\n", target.c_str());
++	const auto current = GetProperty("sys.usb.config", "");
++	if (current == "none" || current == "mtp,adb") {
++		if (current != "none") {
++			SetProperty("sys.usb.config", "none");
++			WaitForProperty("sys.usb.state", "none", timeout);
++		}
++		SetProperty("sys.usb.config", "adb");
++	}
++	return false;
++}
++
+ bool TWPartitionManager::Enable_MTP(void) {
+ #ifdef TW_HAS_MTP
+-	if (mtppid) {
+-		gui_err("mtp_already_enabled=MTP already enabled");
+-		return true;
++	if (mtppid > 0) {
++		const pid_t child = TEMP_FAILURE_RETRY(waitpid(mtppid, nullptr, WNOHANG));
++		if (child == 0)
++			return SetJ706FUsbConfig("mtp,adb");
++		if (child < 0 && errno != ECHILD) return false;
++		// A failed child must not permanently block a later enable.
++		mtppid = 0;
++		if (mtp_write_fd >= 0) close(mtp_write_fd);
++		mtp_write_fd = -1;
+ 	}
+
+ 	int mtppipe[2];
+-
+-	if (pipe(mtppipe) < 0) {
++	if (pipe2(mtppipe, O_CLOEXEC) < 0) {
+ 		LOGERR("Error creating MTP pipe\n");
+ 		return false;
+ 	}
+-
+-	char old_value[PROPERTY_VALUE_MAX];
+-	property_get("sys.usb.config", old_value, "");
+-	if (strcmp(old_value, "mtp,adb") != 0) {
+-		char vendor[PROPERTY_VALUE_MAX];
+-		char product[PROPERTY_VALUE_MAX];
+-		property_set("sys.usb.config", "none");
+-		property_get("usb.vendor", vendor, "18D1");
+-		property_get("usb.product.mtpadb", product, "4EE2");
+-		string vendorstr = vendor;
+-		string productstr = product;
+-		TWFunc::write_to_file("/sys/class/android_usb/android0/idVendor", vendorstr);
+-		TWFunc::write_to_file("/sys/class/android_usb/android0/idProduct", productstr);
+-		property_set("sys.usb.config", "mtp,adb");
++	if (!SetJ706FUsbConfig("mtp,adb")) {
++		close(mtppipe[0]);
++		close(mtppipe[1]);
++		return false;
+ 	}
+ 	/* To enable MTP debug, use the twrp command line feature:
+ 	 * twrp set tw_mtp_debug 1
+@@ -2811,6 +2950,7 @@ bool TWPartitionManager::Enable_MTP(void) {
+ 	} else {
+ 		close(mtppipe[0]);
+ 		close(mtppipe[1]);
++		SetJ706FUsbConfig("adb");
+ 		gui_err("mtp_fail=Failed to enable MTP");
+ 		return false;
+ 	}
+@@ -2832,45 +2972,47 @@ void TWPartitionManager::Add_All_MTP_Storage(void) {
  		if ((*iter)->Is_Storage && (*iter)->Is_Present && (*iter)->Mount(false))
  			Add_Remove_MTP_Storage((*iter), MTP_MESSAGE_ADD_STORAGE);
  	}
@@ -926,7 +1306,59 @@ index 2766b4c..9fc5855 100755
  #else
  	return;
  #endif
-@@ -2996,84 +3125,53 @@ bool TWPartitionManager::Remove_MTP_Storage(unsigned int Storage_ID) {
+ }
+
+ bool TWPartitionManager::Disable_MTP(void) {
+-	char old_value[PROPERTY_VALUE_MAX];
+ 	property_set("sys.usb.ffs.mtp.ready", "0");
+-	property_get("sys.usb.config", old_value, "");
+-	if (strcmp(old_value, "adb") != 0) {
+-		char vendor[PROPERTY_VALUE_MAX];
+-		char product[PROPERTY_VALUE_MAX];
+-		property_set("sys.usb.config", "none");
+-		property_get("usb.vendor", vendor, "18D1");
+-		property_get("usb.product.adb", product, "D001");
+-		string vendorstr = vendor;
+-		string productstr = product;
+-		TWFunc::write_to_file("/sys/class/android_usb/android0/idVendor", vendorstr);
+-		TWFunc::write_to_file("/sys/class/android_usb/android0/idProduct", productstr);
+-		usleep(2000);
+-	}
++	const bool configured = SetJ706FUsbConfig("adb");
+ #ifdef TW_HAS_MTP
+-	if (mtppid) {
+-		LOGINFO("Disabling MTP\n");
+-		int status;
+-		kill(mtppid, SIGKILL);
++	if (mtppid > 0) {
++		// Wait only for the MTP child, never an unrelated updater.
++		const pid_t child = mtppid;
++		pid_t reaped = TEMP_FAILURE_RETRY(waitpid(child, nullptr, WNOHANG));
++		if (reaped == 0) {
++			if (kill(child, SIGKILL) != 0 && errno != ESRCH) return false;
++			reaped = TEMP_FAILURE_RETRY(waitpid(child, nullptr, 0));
++		}
++		if (reaped < 0 && errno != ECHILD) return false;
+ 		mtppid = 0;
+-		// We don't care about the exit value, but this prevents a zombie process
+-		waitpid(mtppid, &status, 0);
+-		close(mtp_write_fd);
+-		mtp_write_fd = -1;
+ 	}
+-#endif
+-	property_set("sys.usb.config", "adb");
+-#ifdef TW_HAS_MTP
++	if (mtp_write_fd >= 0) close(mtp_write_fd);
++	mtp_write_fd = -1;
+ 	DataManager::SetValue("tw_mtp_enabled", 0);
+-	return true;
+ #endif
+-	return false;
++	return configured;
+ }
+
+ TWPartition* TWPartitionManager::Find_Partition_By_MTP_Storage_ID(unsigned int Storage_ID) {
+@@ -2996,84 +3138,53 @@ bool TWPartitionManager::Remove_MTP_Storage(unsigned int Storage_ID) {
  }
 
  bool TWPartitionManager::Flash_Image(string& path, string& filename) {
@@ -1047,7 +1479,7 @@ index 2766b4c..9fc5855 100755
  	gui_highlight("flash_done=IMAGE FLASH COMPLETED]");
  	return true;
  }
-@@ -3292,37 +3390,42 @@ void TWPartitionManager::Override_Active_Slot(const string& Slot) {
+@@ -3292,37 +3403,42 @@ void TWPartitionManager::Override_Active_Slot(const string& Slot) {
  	PartitionManager.Update_System_Details();
  }
 
@@ -1095,7 +1527,7 @@ index 2766b4c..9fc5855 100755
  }
  string TWPartitionManager::Get_Active_Slot_Suffix() {
  	if (Active_Slot_Display == "A")
-@@ -3648,12 +3751,14 @@ void TWPartitionManager::Setup_Super_Partition() {
+@@ -3648,12 +3764,14 @@ void TWPartitionManager::Setup_Super_Partition() {
  		list_size--;
  	}
  	superPartition->Backup_Display_Name += ")";
@@ -1111,7 +1543,7 @@ index 2766b4c..9fc5855 100755
  	Add_Partition(superPartition);
  	PartitionManager.Output_Partition(superPartition);
  }
-@@ -3703,28 +3808,8 @@ bool TWPartitionManager::Recreate_Logs_Dir() {
+@@ -3703,28 +3821,8 @@ bool TWPartitionManager::Recreate_Logs_Dir() {
  }
 
  void TWPartitionManager::Unlock_Block_Partitions() {

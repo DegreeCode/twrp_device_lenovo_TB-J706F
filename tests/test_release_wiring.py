@@ -25,7 +25,7 @@ VIRT = ROOT / "tests/virt"
 class ReleaseWiringTest(unittest.TestCase):
     def test_build_configuration(self):
         board = (ROOT / "BoardConfig.mk").read_text()
-        self.assertRegex(board, r"(?m)^TW_DEVICE_VERSION\s*:=\s*J706F-v1\.1\.3$")
+        self.assertRegex(board, r"(?m)^TW_DEVICE_VERSION\s*:=\s*J706F-v1\.1\.4$")
         self.assertRegex(board, r"(?m)^TW_EXTRA_LANGUAGES\s*:=\s*true$")
 
         product = (ROOT / "twrp_J706F.mk").read_text().replace("\\\n", " ")
@@ -58,7 +58,7 @@ class ReleaseWiringTest(unittest.TestCase):
                                      set(module["LOCAL_CPPFLAGS"].split()))
 
     def test_verifier_releases_and_default(self):
-        versions = {"v1.0", "v1.0.1", "v1.0.2", "v1.1.0", "v1.1.1", "v1.1.2", "v1.1.3"}
+        versions = {"v1.0", "v1.0.1", "v1.0.2", "v1.1.0", "v1.1.1", "v1.1.2", "v1.1.3", "v1.1.4"}
         self.assertEqual(set(verify_source.RELEASES), versions)
         # Capture the configured CLI before it starts reading recovery images.
         with mock.patch.object(argparse.ArgumentParser, "parse_args", autospec=True,
@@ -67,13 +67,13 @@ class ReleaseWiringTest(unittest.TestCase):
                 runpy.run_path(str(ROOT / "verify_source.py"), run_name="__main__")
         parser = parse.call_args.args[0]
         required = ["--stock", "stock", "--image", "image", "--tools", "tools"]
-        self.assertEqual(parser.parse_args(required).version, "v1.1.3")
+        self.assertEqual(parser.parse_args(required).version, "v1.1.4")
         for version in versions:
             with self.subTest(version=version):
                 args = parser.parse_args([*required, "--version", version])
                 self.assertEqual(args.version, version)
                 self.assertEqual(verify_source.RELEASES[version].has_v1_1_ota_and_media,
-                                 version in ("v1.1.0", "v1.1.1", "v1.1.2", "v1.1.3"))
+                                 version in ("v1.1.0", "v1.1.1", "v1.1.2", "v1.1.3", "v1.1.4"))
 
     def test_removable_partition_map(self):
         fstab = (ROOT / "recovery/recovery.fstab").read_text()
