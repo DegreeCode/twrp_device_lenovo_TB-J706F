@@ -1,0 +1,185 @@
+diff --git a/daemon/usb.cpp b/daemon/usb.cpp
+index 4366ea9..32ac8ba 100644
+--- a/daemon/usb.cpp
++++ b/daemon/usb.cpp
+@@ -140,15 +140,73 @@ struct ScopedAioContext {
+     aio_context_t context_ = 0;
+ };
+
++// A USB bus reset disables the endpoints without unbinding the function.
++// Keep one owner of the descriptors across transports until the host has
++// restored the configuration. Never transfer packets, AIO or auth state.
++struct FfsEndpoints {
++    unique_fd control;
++    unique_fd bulk_out;
++    unique_fd bulk_in;
++    std::string mode;
++};
++
++static std::string J706FRecoveryMode() {
++    using android::base::GetProperty;
++    if (GetProperty("ro.product.vendor.device", "") != "J706F" ||
++        GetProperty("init.svc.recovery", "") != "running" ||
++        GetProperty("sys.usb.configfs", "") != "1" ||
++        android::base::GetBoolProperty("sys.usb.adb.disabled", false)) {
++        return {};
++    }
++    const auto mode = GetProperty("sys.usb.config", "");
++    return (mode == "adb" || mode == "mtp,adb") ? mode : "";
++}
++
++static bool WaitForFfsEnable(const FfsEndpoints& endpoints) {
++    // Called only on the opener thread, after the old monitor and AIO stop.
++    // The worker can report shutdown before the monitor reads DISABLE.
++    using Clock = std::chrono::steady_clock;
++    const auto deadline = Clock::now() + 500ms;
++    while (!endpoints.mode.empty() && J706FRecoveryMode() == endpoints.mode) {
++        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
++                deadline - Clock::now());
++        if (left <= 0ms) return false;
++        adb_pollfd fd{endpoints.control.get(), POLLIN, 0};
++        int rc = adb_poll(&fd, 1, static_cast<int>(std::min(left, 25ms).count()));
++        if (rc == 0) continue;
++        if (rc < 0 || fd.revents != POLLIN) return false;
++
++        usb_functionfs_event event{};
++        if (adb_read(fd.fd, &event, sizeof(event)) != static_cast<int>(sizeof(event))) {
++            return false;
++        }
++        switch (event.type) {
++            case FUNCTIONFS_ENABLE:
++                return J706FRecoveryMode() == endpoints.mode &&
++                       android::base::GetProperty("sys.usb.state", "") == endpoints.mode &&
++                       android::base::GetProperty("sys.usb.ffs.ready", "") == "1";
++            case FUNCTIONFS_DISABLE:
++            case FUNCTIONFS_SUSPEND:
++            case FUNCTIONFS_RESUME:
++                break;
++            default:
++                return false;
++        }
++    }
++    return false;
++}
++
+ struct UsbFfsConnection : public Connection {
+-    UsbFfsConnection(unique_fd control, unique_fd read, unique_fd write,
+-                     std::promise<void> destruction_notifier)
+-        : worker_started_(false),
++    UsbFfsConnection(FfsEndpoints endpoints, bool resumed,
++                     std::promise<FfsEndpoints> destruction_notifier)
++        : resumed_(resumed),
++          mode_(std::move(endpoints.mode)),
++          worker_started_(false),
+           stopped_(false),
+           destruction_notifier_(std::move(destruction_notifier)),
+-          control_fd_(std::move(control)),
+-          read_fd_(std::move(read)),
+-          write_fd_(std::move(write)) {
++          control_fd_(std::move(endpoints.control)),
++          read_fd_(std::move(endpoints.bulk_out)),
++          write_fd_(std::move(endpoints.bulk_in)) {
+         LOG(INFO) << "UsbFfsConnection constructed";
+         worker_event_fd_.reset(eventfd(0, EFD_CLOEXEC));
+         if (worker_event_fd_ == -1) {
+@@ -168,14 +226,18 @@ struct UsbFfsConnection : public Connection {
+         Stop();
+         monitor_thread_.join();
+
+-        // We need to explicitly close our file descriptors before we notify our destruction,
+-        // because the thread listening on the future will immediately try to reopen the endpoint.
+         aio_context_.reset();
++        if (worker_started_ && !mode_.empty() && mode_ == J706FRecoveryMode()) {
++            destruction_notifier_.set_value(FfsEndpoints{std::move(control_fd_),
++                    std::move(read_fd_), std::move(write_fd_), std::move(mode_)});
++            return;
++        }
++        // Close all endpoints before the opener attempts a fresh bind.
+         control_fd_.reset();
+         read_fd_.reset();
+         write_fd_.reset();
+
+-        destruction_notifier_.set_value();
++        destruction_notifier_.set_value(FfsEndpoints{});
+     }
+
+     virtual bool Write(std::unique_ptr<apacket> packet) override final {
+@@ -258,8 +320,10 @@ struct UsbFfsConnection : public Connection {
+             adb_thread_setname("UsbFfs-monitor");
+             LOG(INFO) << "UsbFfs-monitor thread spawned";
+
+-            bool bound = false;
+-            bool enabled = false;
++            // The opener already consumed ENABLE on a retained function.
++            bool bound = resumed_;
++            bool enabled = resumed_;
++            if (resumed_) StartWorker();
+             bool running = true;
+             while (running) {
+                 adb_pollfd pfd[2] = {
+@@ -346,6 +410,7 @@ struct UsbFfsConnection : public Connection {
+                         break;
+
+                     case FUNCTIONFS_UNBIND:
++                        mode_.clear();
+                         if (enabled) {
+                             LOG(WARNING) << "received FUNCTIONFS_UNBIND while still enabled?";
+                         }
+@@ -687,11 +752,13 @@ struct UsbFfsConnection : public Connection {
+
+     std::thread monitor_thread_;
+
++    const bool resumed_;
++    std::string mode_;
+     bool worker_started_;
+     std::thread worker_thread_;
+
+     std::atomic<bool> stopped_;
+-    std::promise<void> destruction_notifier_;
++    std::promise<FfsEndpoints> destruction_notifier_;
+     std::once_flag error_flag_;
+
+     unique_fd worker_event_fd_;
+@@ -740,13 +807,19 @@ static void usb_ffs_open_thread() {
+         return android::base::ParseBool(value) == android::base::ParseBoolResult::kTrue;
+     });
+
++    FfsEndpoints endpoints;
+     while (true) {
+-        unique_fd control;
+-        unique_fd bulk_out;
+-        unique_fd bulk_in;
+-        if (!open_functionfs(&control, &bulk_out, &bulk_in)) {
+-            std::this_thread::sleep_for(1s);
+-            continue;
++        const bool resumed = WaitForFfsEnable(endpoints);
++        if (resumed) {
++            LOG(INFO) << "J706F: reusing FunctionFS after USB reset";
++        } else {
++            // On unplug, UNBIND or a mode change, release before writing descriptors.
++            endpoints = FfsEndpoints{};
++            if (!open_functionfs(&endpoints.control, &endpoints.bulk_out, &endpoints.bulk_in)) {
++                std::this_thread::sleep_for(1s);
++                continue;
++            }
++            endpoints.mode = J706FRecoveryMode();
+         }
+
+         if (android::base::GetBoolProperty(kPropertyUsbDisabled, false)) {
+@@ -757,12 +830,11 @@ static void usb_ffs_open_thread() {
+
+         atransport* transport = new atransport();
+         transport->serial = "UsbFfs";
+-        std::promise<void> destruction_notifier;
+-        std::future<void> future = destruction_notifier.get_future();
++        std::promise<FfsEndpoints> destruction_notifier;
++        auto future = destruction_notifier.get_future();
+         transport->SetConnection(std::make_unique<UsbFfsConnection>(
+-                std::move(control), std::move(bulk_out), std::move(bulk_in),
+-                std::move(destruction_notifier)));
++                std::move(endpoints), resumed, std::move(destruction_notifier)));
+         register_transport(transport);
+-        future.wait();
++        endpoints = future.get();
+     }
+ }

@@ -58,6 +58,18 @@ def unpack_bootimg(tools_dir, image_path, out_dir):
     return shlex.split(output)
 
 
+def prepare_adbd(project):
+    """Apply the device's FunctionFS changes once in a synced TWRP checkout."""
+    patch = ROOT / 'patches/adbd.patch'
+    require((project / 'daemon/usb.cpp').is_file(), 'missing TeamWin packages/modules/adb')
+    command = ['git', '-C', project, 'apply']
+    if subprocess.run([*command, '--reverse', '--check', patch],
+                      stderr=subprocess.DEVNULL).returncode:
+        print('Applying J706F FunctionFS patch to packages/modules/adb')
+        subprocess.run([*command, patch], check=True)
+        subprocess.run([*command, '--reverse', '--check', patch], check=True)
+
+
 def prepare(args, tmp):
     require(digest(args.stock) == STOCK, 'expected S630601 ROW recovery A')
     stock = tmp / 'stock'
@@ -67,6 +79,8 @@ def prepare(args, tmp):
     source = args.goodix_config or cfg
     require(source.is_file() and digest(source) == GOODIX,
             'supply S630601 /vendor/firmware/goodix_cfg_group.bin with --goodix-config')
+    if ROOT.parts[-3:] == ('device', 'lenovo', 'J706F'):
+        prepare_adbd(ROOT.parents[2] / 'packages/modules/adb')
     (pre / 'dtb').mkdir(parents=True, exist_ok=True)
     if source.resolve() != cfg.resolve():
         shutil.copyfile(source, cfg)
@@ -82,7 +96,7 @@ if __name__ == '__main__':
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--goodix-config', type=Path, help='Stock GT7386 configuration for --prepare')
     parser.add_argument('--prepare', action='store_true', required=True,
-                        help='extract verified stock inputs into prebuilt/')
+                        help='prepare stock inputs and patch adbd inside a synced TWRP tree')
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.out) as directory:

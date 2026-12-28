@@ -119,9 +119,18 @@ index 0078524..fe058c4 100644
  	}
  	return -1;
 diff --git a/etc/init.rc b/etc/init.rc
-index 5c13ef7..5102fd0 100644
+index 5c13ef7..ceba356 100644
 --- a/etc/init.rc
 +++ b/etc/init.rc
+@@ -152,7 +152,7 @@ on fs
+     mkdir /dev/usb-ffs/fastboot 0770 system system
+     mount functionfs fastboot /dev/usb-ffs/fastboot rmode=0770,fmode=0660,uid=1000,gid=1000
+
+-on property:sys.usb.config=adb
++on property:sys.usb.config=adb && property:sys.usb.configfs=0
+     start adbd
+
+ on property:sys.usb.config=fastboot
 @@ -188,8 +188,10 @@ on property:sys.usb.config=none && property:sys.usb.configfs=1
      stop adbd
      stop fastbootd
@@ -134,6 +143,21 @@ index 5c13ef7..5102fd0 100644
 
  on property:sys.usb.config=sideload && property:sys.usb.ffs.ready=1 && property:sys.usb.configfs=1
      write /config/usb_gadget/g1/idProduct 0xD001
+@@ -198,10 +200,13 @@ on property:sys.usb.config=sideload && property:sys.usb.ffs.ready=1 && property:
+     write /config/usb_gadget/g1/UDC ${sys.usb.controller}
+     setprop sys.usb.state ${sys.usb.config}
+
+-on property:sys.usb.config=adb && property:sys.usb.ffs.ready=1 && property:sys.usb.configfs=1
++on property:sys.usb.config=adb && property:sys.usb.configfs=1
+     write /config/usb_gadget/g1/idProduct 0xD001
+     write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "adb"
+     symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f1
++    start adbd
++
++on property:sys.usb.config=adb && property:sys.usb.ffs.ready=1 && property:sys.usb.configfs=1
+     write /config/usb_gadget/g1/UDC ${sys.usb.controller}
+     setprop sys.usb.state ${sys.usb.config}
+
 diff --git a/gui/action.cpp b/gui/action.cpp
 index 0d09400..5f106cb 100755
 --- a/gui/action.cpp

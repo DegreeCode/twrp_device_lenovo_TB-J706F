@@ -41,6 +41,8 @@ RELEASES = {
                               has_guarded_activation=True),
     'v1.1.4': ReleaseFeatures(has_thermal=True, has_korean=True, has_v1_1_ota_and_media=True,
                               has_guarded_activation=True),
+    'v1.1.5': ReleaseFeatures(has_thermal=True, has_korean=True, has_v1_1_ota_and_media=True,
+                              has_guarded_activation=True),
 }
 
 
@@ -176,7 +178,7 @@ def check_health(files):
 
 def check_usb(files, version):
     rc = files['init.recovery.qcom.rc']
-    if version == 'v1.1.4':
+    if version in ('v1.1.4', 'v1.1.5'):
         require(rc == (ROOT / 'recovery/root/init.recovery.qcom.rc').read_bytes(), 'device init')
     else:
         # Earlier releases removed f2 in the device rc, after the common init action.
@@ -204,6 +206,21 @@ def check_mtp_reconnect(files):
         require(marker in mtp, 'missing MTP marker ' + marker.decode())
     require(b'J706F: USB transition to ' in files['system/bin/recovery'],
             'missing USB configuration handshake')
+
+
+def check_ffs_reset(files):
+    require(b'J706F: reusing FunctionFS after USB reset' in files['system/bin/adbd'],
+            'missing J706F adbd patch')
+    init = files['system/etc/init/hw/init.rc']
+    setup, separator, bind = init.partition(
+        b'on property:sys.usb.config=adb && property:sys.usb.ffs.ready=1 && property:sys.usb.configfs=1\n')
+    require(separator and setup.endswith(
+        b'    symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f1\n'
+        b'    start adbd\n\n') and
+        b'on property:sys.usb.config=adb && property:sys.usb.configfs=1\n' in setup and
+        bind.startswith(b'    write /config/usb_gadget/g1/UDC ${sys.usb.controller}\n'
+                        b'    setprop sys.usb.state ${sys.usb.config}\n'),
+        'unexpected ADB link setup or UDC bind order')
 
 
 def check_vendor_pins(files, filename, expected_count=30):
@@ -372,8 +389,10 @@ def check_ramdisk(files, version, scratch):
     check_health(files)
     check_security_stack(files)
     check_usb(files, version)
-    if version == 'v1.1.4':
+    if version in ('v1.1.4', 'v1.1.5'):
         check_mtp_reconnect(files)
+    if version == 'v1.1.5':
+        check_ffs_reset(files)
     check_dynamic_partitions(files, writable_media=features.has_v1_1_ota_and_media)
     require('system/etc/twrp.flags' not in files, 'unexpected mount overrides')
     props = files['prop.default']
@@ -413,7 +432,7 @@ def check_ramdisk(files, version, scratch):
                 "missing controlled A/B OTA policy")
     if features.has_guarded_activation:
         check_ota_activation(files)
-    if version in ('v1.1.3', 'v1.1.4'):
+    if version in ('v1.1.3', 'v1.1.4', 'v1.1.5'):
         for marker in (b'J706F: unverified S630601 firmware or retained AVB chain',
                        b'J706F: retained OTA partitions changed or unlocked'):
             require(marker in recovery, 'missing stock-dependent OTA guard')
@@ -470,7 +489,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=RELEASES, default='v1.1.4')
+    parser.add_argument('--version', choices=RELEASES, default='v1.1.5')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:

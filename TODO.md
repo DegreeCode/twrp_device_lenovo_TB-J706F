@@ -1,4 +1,4 @@
-# TB-J706F TWRP 12.1 validation checklist (`v1.1.4`)
+# TB-J706F TWRP 12.1 validation checklist (`v1.1.5`)
 
 ## 1. A/B `payload.bin` OTA & Slot B live validation
 
@@ -11,7 +11,11 @@
 
 ### Read-only RAM boot checks
 
-- [ ] Investigate intermittent USB reconnect delays. In v1.1.4 RAM testing, two of six `adb reconnect` commands took about 12.6 seconds and both interfaces were available within 15.2 seconds. Compare host transport, USB enumeration and recovery timings.
+**v1.1.5 offline verification.** All 54 host tests passed. The 96 MiB image passed the AVB hash footer, stock kernel, DTB, recovery DTBO and 115 ELF dependency checks. The verifier confirmed the adbd patch, USB initialization order, read-only MTP reporting and OTA guards. The vendor profile passed its ELF checks and rejected four missing-file cases and a conflicting HAL declaration.
+
+**S630601 ROW RAM boot.** All 17 `adb reconnect` trials restored the shell within 1.13 seconds (10 MTP + ADB, 7 ADB only). The same test on v1.1.4 had three delays of 14.45–14.88 seconds. No v1.1.5 trace showed a controller stop or gadget disconnect. MTP reported one read-only storage entry (`0x0001`) at startup and after all 10 reconnects. All 33 locks, including the 19 permanent protections, held at both checks. UFS write counters stayed at zero and GPT and slot checks matched.
+
+- [ ] Repeat the reconnect tests on other hosts and USB controllers. Check that a timeout or unbind still allows a fresh connection.
 - [ ] Unplug and reconnect the cable with an MTP session open. Verify a fresh session, no duplicate storage entries and recovery of both USB functions. Toggle MTP off and on, then check that writable removable media still report `0x0000`.
 
 ### External hardware
