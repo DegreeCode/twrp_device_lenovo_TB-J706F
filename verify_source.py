@@ -28,6 +28,7 @@ class ReleaseFeatures:
     has_korean: bool = False
     has_v1_1_ota_and_media: bool = False
     has_guarded_activation: bool = False
+    separate_maps: bool = False
 
 
 RELEASES = {
@@ -46,6 +47,8 @@ RELEASES = {
                               has_guarded_activation=True),
     'v1.1.6': ReleaseFeatures(has_thermal=True, has_korean=True, has_v1_1_ota_and_media=True,
                               has_guarded_activation=True),
+    'v1.1.7': ReleaseFeatures(has_thermal=True, has_korean=True, has_v1_1_ota_and_media=True,
+                              has_guarded_activation=True, separate_maps=True),
 }
 
 
@@ -132,7 +135,25 @@ def check_theme_and_touch(files):
     print('Verified landscape theme and both GT7386 configuration paths.')
 
 
-def check_dynamic_partitions(files, writable_media):
+def check_android_map(text):
+    """The A/B installer needs one unsuffixed misc mapping in fs_mgr format."""
+    expected = {f'/{p}': (p, 'ext4', 'ro,noload', 'wait,logical,slotselect')
+                for p in ('system', 'system_ext', 'product', 'vendor')}
+    for p in ('boot', 'recovery', 'dtbo', 'vbmeta', 'vbmeta_system'):
+        expected['/' + p] = ('/dev/block/by-name/' + p, 'emmc', 'ro', 'slotselect')
+    expected['/misc'] = ('/dev/block/by-name/misc', 'emmc', 'ro', 'defaults')
+    for line in text.splitlines():
+        fields = line.split('#', 1)[0].split()
+        if not fields:
+            continue
+        require(len(fields) == 5, 'expected five fs_mgr fields')
+        source, mount, fs, options, flags = fields
+        require(expected.pop(mount, None) == (source, fs, options, flags),
+                'unexpected or duplicate fs_mgr entry')
+    require(not expected, 'incomplete fs_mgr table')
+
+
+def check_dynamic_partitions(files, writable_media, separate_maps=False):
     require(b'ro.boot.dynamic_partitions=true\n' in files['prop.default'], 'dynamic partitions')
     require(b'service lpdumpd /system/bin/lpdumpd' in files['system/etc/init/lpdumpd.rc'],
             'lpdump binder service')
@@ -141,8 +162,15 @@ def check_dynamic_partitions(files, writable_media):
             b'service servicemanager /system/bin/servicemanager' in manager,
             'automatic Binder service manager startup')
     fstab = files['system/etc/recovery.fstab']
+    if separate_maps:
+        check_android_map(fstab.decode())
+        require(fstab == (ROOT / 'recovery/recovery.fstab').read_bytes(), 'Android recovery fstab')
+        fstab = files.get('system/etc/twrp.fstab', b'')
+    else:
+        require('system/etc/twrp.fstab' not in files, 'unexpected TWRP map override')
     if writable_media:
-        require(fstab == (ROOT / 'recovery/recovery.fstab').read_bytes(), 'recovery fstab')
+        # This is also the single map shipped through v1.1.6.
+        require(fstab == (ROOT / 'recovery/twrp.fstab').read_bytes(), 'TWRP partition map')
     require('system/bin/exfat-fuse' not in files, 'expected the kernel exFAT driver')
     check_partition_map(fstab.decode(), usb_otg=True, media=True, backups=True,
                         flash_os=True, writable_media=writable_media)
@@ -210,7 +238,7 @@ def check_health(files):
 
 def check_usb(files, version):
     rc = files['init.recovery.qcom.rc']
-    if version in ('v1.1.4', 'v1.1.5', 'v1.1.6'):
+    if version in ('v1.1.4', 'v1.1.5', 'v1.1.6', 'v1.1.7'):
         require(rc == (ROOT / 'recovery/root/init.recovery.qcom.rc').read_bytes(), 'device init')
     else:
         # Earlier releases removed f2 in the device rc, after the common init action.
@@ -361,7 +389,7 @@ def check_clock(files):
 
 def check_data_mount(files, version):
     script = files['system/etc/j706f-data.sh']
-    if version != 'v1.1.6':
+    if version not in ('v1.1.6', 'v1.1.7'):
         # Earlier images embedded the previous mount helper.
         expected = {
             'v1.0': '6593ccd3f0c937fd7bfe40700768b33231dc06aeba0bf5571b29d49784c6485f',
@@ -404,7 +432,7 @@ def check_security_stack(files, version):
         require(dep in files['system/bin/j706f-fbe'], 'missing passive HAL discovery')
 
     security = files["system/etc/j706f-security.sh"]
-    if version == 'v1.1.6':
+    if version in ('v1.1.6', 'v1.1.7'):
         require(security == (ROOT / "recovery/root/j706f-security.sh").read_bytes() and
                 files.get("j706f-security.sh", security) == security, "unexpected service gate")
         check_relock(files)
@@ -458,18 +486,19 @@ def check_ramdisk(files, version, scratch):
     require(('3.7.1_12-J706F-' + version).encode() in recovery, 'TWRP build identifier')
     check_theme_and_touch(files)
     check_recovery_policy(files)
-    boot_hal = BOOT_HAL if version == 'v1.1.6' else LEGACY_BOOT_HAL
+    boot_hal = BOOT_HAL if version in ('v1.1.6', 'v1.1.7') else LEGACY_BOOT_HAL
     check_boot_control(files, scratch, boot_hal)
     check_slot_guards(files, boot_hal)
     check_clock(files)
     check_health(files)
     check_security_stack(files, version)
     check_usb(files, version)
-    if version in ('v1.1.4', 'v1.1.5', 'v1.1.6'):
+    if version in ('v1.1.4', 'v1.1.5', 'v1.1.6', 'v1.1.7'):
         check_mtp_reconnect(files)
-    if version in ('v1.1.5', 'v1.1.6'):
+    if version in ('v1.1.5', 'v1.1.6', 'v1.1.7'):
         check_ffs_reset(files)
-    check_dynamic_partitions(files, writable_media=features.has_v1_1_ota_and_media)
+    check_dynamic_partitions(files, writable_media=features.has_v1_1_ota_and_media,
+                             separate_maps=features.separate_maps)
     require('system/etc/twrp.flags' not in files, 'unexpected mount overrides')
     props = files['prop.default']
     require(b'ro.product.vendor.device=J706F\n' in props, 'device')
@@ -510,7 +539,7 @@ def check_ramdisk(files, version, scratch):
                 "missing controlled A/B OTA policy")
     if features.has_guarded_activation:
         check_ota_activation(files, boot_hal)
-    if version in ('v1.1.3', 'v1.1.4', 'v1.1.5', 'v1.1.6'):
+    if version in ('v1.1.3', 'v1.1.4', 'v1.1.5', 'v1.1.6', 'v1.1.7'):
         for marker in (b'J706F: unverified S630601 firmware or retained AVB chain',
                        b'J706F: retained OTA partitions changed or unlocked'):
             require(marker in recovery, 'missing stock-dependent OTA guard')
@@ -567,7 +596,7 @@ def check(args, tmp):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=RELEASES, default='v1.1.6')
+    parser.add_argument('--version', choices=RELEASES, default='v1.1.7')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:

@@ -63,6 +63,9 @@ def ramdisk(image, extra, peer):
     # Only substitute the guest's board wiring. Keep the TWRP executable intact.
     out = bytearray()
     original = None
+    ui_table = ("system/etc/twrp.fstab" if any(n == "system/etc/twrp.fstab"
+                                               for n, _, _ in entries(raw))
+                else "system/etc/recovery.fstab")
     for name, h, body in entries(raw):
         if name == "TRAILER!!!":
             break
@@ -86,7 +89,7 @@ def ramdisk(image, extra, peer):
             body = slot_ui(body, extra["ui-target"].decode())
         if name == "twres/landscape.xml" and "image-probe.sh" in extra:
             body = image_actions(body)
-        if name == "system/etc/recovery.fstab":
+        if name == ui_table:
             body = (HERE / "recovery.fstab").read_bytes()
             if "isolation.sh" in extra:
                 body += (b"\n/data ext4 /dev/block/loop12 flags=backup=0\n"

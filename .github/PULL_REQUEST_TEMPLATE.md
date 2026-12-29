@@ -9,7 +9,7 @@ Closes #
 <!-- Check all verifications you ran and include key output or notes below. -->
 
 - [ ] `python3 -m unittest discover -v tests` passed
-- [ ] `python3 verify_source.py --version v1.1.6 ...` passed (if build/recovery/patch changed)
+- [ ] `python3 verify_source.py --version v1.1.7 ...` passed (if build/recovery/patch changed)
 - [ ] `python3 tools/audit_security_hal.py ...` reported `"unresolved": []` (if security/HAL stack changed)
 - [ ] Tested on live `TB-J706F` via temporary `fastboot boot` RAM boot (describe results below)
 

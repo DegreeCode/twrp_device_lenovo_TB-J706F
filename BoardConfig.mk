@@ -55,7 +55,7 @@ BOARD_SUPER_PARTITION_GROUPS := qti_dynamic_partitions
 BOARD_QTI_DYNAMIC_PARTITIONS_SIZE := 6438256640
 BOARD_QTI_DYNAMIC_PARTITIONS_PARTITION_LIST := system system_ext product vendor
 
-# Use only the recovery fstab. Do not import data or metadata from Android.
+# Use the two bundled recovery maps. Do not import data or metadata from Android.
 TW_SKIP_ADDITIONAL_FSTAB := true
 TW_EXCLUDE_APEX := true
 TW_INCLUDE_FASTBOOTD := true
@@ -63,7 +63,7 @@ TARGET_RECOVERY_DEVICE_MODULES += j706f-boot-hal
 TW_INCLUDE_LPDUMP := true
 TW_EXCLUDE_LPTOOLS := true
 TW_NO_SCREEN_BLANK := true
-TW_DEVICE_VERSION := J706F-v1.1.6
+TW_DEVICE_VERSION := J706F-v1.1.7
 # Match S630601 ROW boot header and Keymaster 4.0 OS/patchlevel configuration.
 PLATFORM_VERSION := 11
 PLATFORM_VERSION_LAST_STABLE := $(PLATFORM_VERSION)

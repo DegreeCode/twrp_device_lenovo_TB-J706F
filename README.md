@@ -1,6 +1,14 @@
-# Unofficial TWRP 12.1 for Lenovo TB-J706F (`J706F-v1.1.6`)
+# Unofficial TWRP 12.1 for Lenovo TB-J706F (`J706F-v1.1.7`)
 
 This unofficial TWRP 12.1 device tree targets the **Lenovo Tab P11 Pro (TB-J706F, Snapdragon 730G)**. Device testing used S630601 ROW (Android 11). The recovery includes live CPU temperature reporting and a Korean UI under **Settings → Language**.
+
+## Partition maps
+
+TWRP reads `/etc/twrp.fstab` for the UI, backup and removable media.
+Android's A/B installer reads the five-column `/etc/recovery.fstab` to
+resolve the shared `/misc` path. This entry has no slot suffix and stays
+read-only. The UI has no entry for it. Both maps exclude userdata,
+metadata and factory partitions.
 
 ## Safety model
 
@@ -57,7 +65,7 @@ python3 -B "$DEVICE/build.py" --prepare \
     --tools "$BUILD_ROOT/system/tools/mkbootimg" --out "$BUILD_ROOT/out"
 ```
 
-Build and verify the `v1.1.6` recovery image.
+Build and verify the `v1.1.7` recovery image.
 
 ```bash
 cd "$BUILD_ROOT"
@@ -69,7 +77,7 @@ mka recoveryimage
 # Host unit tests and image verifier
 cd "$DEVICE_TREE"
 python3 -m unittest discover -v tests
-python3 verify_source.py --version v1.1.6 \
+python3 verify_source.py --version v1.1.7 \
     --stock "$STOCK" \
     --image "$BUILD_ROOT/out/target/product/J706F/recovery.img" \
     --tools /path/to/avb-and-mkbootimg-tools

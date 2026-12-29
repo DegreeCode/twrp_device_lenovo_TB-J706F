@@ -1,4 +1,10 @@
-# TB-J706F TWRP 12.1 validation checklist (`v1.1.6`)
+# TB-J706F TWRP 12.1 validation checklist (`v1.1.7`)
+
+## v1.1.7 partition maps
+
+- [ ] Confirm the recovery UI reads `twrp.fstab` and still locks all 33 devices.
+- [ ] Verify an approved full A/B OTA resolves `/misc` directly from
+  `recovery.fstab` and leaves the inactive-slot and factory guards intact.
 
 ## Read-only F2FS and automatic FBE unlock
 

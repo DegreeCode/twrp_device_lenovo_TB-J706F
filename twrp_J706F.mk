@@ -14,6 +14,10 @@ AB_OTA_PARTITIONS := boot recovery dtbo vbmeta vbmeta_system system system_ext v
 PRODUCT_USE_DYNAMIC_PARTITIONS := true
 PRODUCT_BUILD_SUPER_PARTITION := false
 PRODUCT_BUILD_VENDOR_IMAGE := false
+
+# Keep TWRP image and removable-media flags out of the fs_mgr parser.
+PRODUCT_COPY_FILES += device/lenovo/J706F/recovery/twrp.fstab:recovery/root/system/etc/twrp.fstab
+
 PRODUCT_COPY_FILES += \
     device/lenovo/J706F/recovery/root/init.recovery.qcom.rc:recovery/root/init.recovery.qcom.rc \
     device/lenovo/J706F/recovery/root/twres/languages/ko.xml:recovery/root/twres/languages/ko.xml

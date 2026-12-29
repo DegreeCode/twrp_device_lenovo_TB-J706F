@@ -32,9 +32,14 @@ class FactoryGuard(unittest.TestCase):
             self.assertEqual(len(loops), 2 if path.endswith("/check.sh") else 1)
             for items in loops:
                 self.assertCountEqual(items.split(), NAMES)
-        fstab = (ROOT / "recovery/recovery.fstab").read_text()
-        for name in FACTORY:
-            self.assertNotIn("/by-name/" + name, fstab)
+        for table in ("recovery.fstab", "twrp.fstab"):
+            fstab = (ROOT / "recovery" / table).read_text()
+            for name in FACTORY:
+                self.assertNotIn("/by-name/" + name, fstab)
+            for name in ("userdata", "metadata"):
+                self.assertNotIn("/by-name/" + name, fstab)
+            if table == "twrp.fstab":
+                self.assertNotIn("/misc", fstab)
 
     def test_mocked_partition_io(self):
         # Use the actual added function and private-path checks with in-memory

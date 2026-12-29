@@ -25,7 +25,7 @@ VIRT = ROOT / "tests/virt"
 class ReleaseWiringTest(unittest.TestCase):
     def test_build_configuration(self):
         board = (ROOT / "BoardConfig.mk").read_text()
-        self.assertRegex(board, r"(?m)^TW_DEVICE_VERSION\s*:=\s*J706F-v1\.1\.6$")
+        self.assertRegex(board, r"(?m)^TW_DEVICE_VERSION\s*:=\s*J706F-v1\.1\.7$")
         self.assertRegex(board, r"(?m)^TW_EXTRA_LANGUAGES\s*:=\s*true$")
 
         product = (ROOT / "twrp_J706F.mk").read_text().replace("\\\n", " ")
@@ -105,7 +105,7 @@ class ReleaseWiringTest(unittest.TestCase):
                 verify_source.check_dependencies(files, scratch, extra_paths=roots)
 
     def test_verifier_releases_and_default(self):
-        versions = {"v1.0", "v1.0.1", "v1.0.2", "v1.1.0", "v1.1.1", "v1.1.2", "v1.1.3", "v1.1.4", "v1.1.5", "v1.1.6"}
+        versions = {"v1.0", "v1.0.1", "v1.0.2", "v1.1.0", "v1.1.1", "v1.1.2", "v1.1.3", "v1.1.4", "v1.1.5", "v1.1.6", "v1.1.7"}
         self.assertEqual(set(verify_source.RELEASES), versions)
         # Capture the configured CLI before it starts reading recovery images.
         with mock.patch.object(argparse.ArgumentParser, "parse_args", autospec=True,
@@ -114,16 +114,34 @@ class ReleaseWiringTest(unittest.TestCase):
                 runpy.run_path(str(ROOT / "verify_source.py"), run_name="__main__")
         parser = parse.call_args.args[0]
         required = ["--stock", "stock", "--image", "image", "--tools", "tools"]
-        self.assertEqual(parser.parse_args(required).version, "v1.1.6")
+        self.assertEqual(parser.parse_args(required).version, "v1.1.7")
         for version in versions:
             with self.subTest(version=version):
                 args = parser.parse_args([*required, "--version", version])
                 self.assertEqual(args.version, version)
                 self.assertEqual(verify_source.RELEASES[version].has_v1_1_ota_and_media,
-                                 version in ("v1.1.0", "v1.1.1", "v1.1.2", "v1.1.3", "v1.1.4", "v1.1.5", "v1.1.6"))
+                                 version in ("v1.1.0", "v1.1.1", "v1.1.2", "v1.1.3", "v1.1.4", "v1.1.5", "v1.1.6", "v1.1.7"))
+
+    def test_ota_partition_map(self):
+        text = (ROOT / "recovery/recovery.fstab").read_text()
+        verify_source.check_android_map(text)
+        misc = "/dev/block/by-name/misc /misc emmc ro defaults"
+        rows = [" ".join(line.split()) for line in text.splitlines() if not line.startswith("#")]
+        self.assertEqual(rows.count(misc), 1)
+        for bad in ("", misc + "\n" + misc, misc.replace("ro ", "rw "),
+                    misc.replace("defaults", "slotselect"), misc.replace("misc ", "misc_a ", 1),
+                    misc.replace("defaults", "backup=1"), misc.replace("defaults", "flashimg=1"),
+                    "/misc emmc /dev/block/by-name/misc flags=backup=0",
+                    misc + "\n/dev/block/by-name/userdata /data f2fs rw wait"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                verify_source.check_android_map("\n".join(bad if row == misc else row for row in rows))
+        self.assertTrue(verify_source.RELEASES["v1.1.7"].separate_maps)
+        self.assertFalse(verify_source.RELEASES["v1.1.6"].separate_maps)
+        self.assertIn("recovery/twrp.fstab:recovery/root/system/etc/twrp.fstab",
+                      (ROOT / "twrp_J706F.mk").read_text())
 
     def test_removable_partition_map(self):
-        fstab = (ROOT / "recovery/recovery.fstab").read_text()
+        fstab = (ROOT / "recovery/twrp.fstab").read_text()
         legacy = fstab.replace("rw,nosuid,nodev", "ro,nosuid,nodev")
         options = dict(usb_otg=True, media=True, backups=True, flash_os=True)
         for text, writable in ((fstab, True), (legacy, False)):
@@ -142,6 +160,16 @@ class ReleaseWiringTest(unittest.TestCase):
             "system/etc/init/servicemanager.rc":
                 b"start servicemanager\nservice servicemanager /system/bin/servicemanager\n",
         }
+        split = {**base_files,
+                 "system/etc/recovery.fstab": (ROOT / "recovery/recovery.fstab").read_bytes(),
+                 "system/etc/twrp.fstab": fstab.encode()}
+        verify_source.check_dynamic_partitions(split, writable_media=True, separate_maps=True)
+        for path in ("system/etc/twrp.fstab", "system/etc/recovery.fstab"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                verify_source.check_dynamic_partitions(
+                    {**split, path: b""}, writable_media=True, separate_maps=True)
+        with self.assertRaises(ValueError):
+            verify_source.check_dynamic_partitions(split, writable_media=True)
         verify_source.check_dynamic_partitions(
             {**base_files, "system/etc/recovery.fstab": fstab.encode()}, writable_media=True)
         verify_source.check_dynamic_partitions(
