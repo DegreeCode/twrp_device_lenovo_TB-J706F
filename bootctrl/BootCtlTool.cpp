@@ -2,6 +2,7 @@
 #include "SlotProbe.h"
 #include "UfsSlotControl.h"
 
+#include <android-base/properties.h>
 #include <android-base/unique_fd.h>
 #include <android/hardware/boot/1.2/IBootControl.h>
 #include <fcntl.h>
@@ -41,12 +42,10 @@ bool readBootLun(uint8_t& lun) {
 }
 
 android::sp<IBootControl> getBootControlService() {
-    for (int attempt = 0; attempt < 25; ++attempt) {
-        auto boot = IBootControl::getService();
-        if (boot) return boot;
-        usleep(100000);
-    }
-    return nullptr;
+    if (android::base::GetProperty("init.svc.hwservicemanager", "") != "running")
+        return nullptr;
+    // getService starts the lazy boot HAL and waits for its registration.
+    return IBootControl::getService();
 }
 
 std::string boolResultText(android::hardware::Return<BoolResult> result) {
@@ -86,17 +85,28 @@ int status() {
     printf("bootable_b=%s\n", bootableB.c_str());
     printf("successful_a=%s\n", successfulA.c_str());
     printf("successful_b=%s\n", successfulB.c_str());
-    printf("gpt_sde=%s\n", gptValid("/dev/block/sde") ? "valid" : "invalid");
-    printf("gpt_sda=%s\n", gptValid("/dev/block/sda") ? "valid" : "invalid");
+    const bool sdeValid = gptValid("/dev/block/sde");
+    const bool sdaValid = gptValid("/dev/block/sda");
+    printf("gpt_sde=%s\n", sdeValid ? "valid" : "invalid");
+    printf("gpt_sda=%s\n", sdaValid ? "valid" : "invalid");
     uint8_t lun = 0;
-    if (readBootLun(lun)) {
+    const bool lunValid = readBootLun(lun) &&
+                          (lun == j706f::kBootLunAId || lun == j706f::kBootLunBId);
+    if (lunValid) {
         printf("bBootLunEn=%u\n", static_cast<unsigned>(lun));
     } else {
         printf("bBootLunEn=unknown\n");
     }
     printf("populated_a=%d\n", j706f::slotPopulated(0) ? 1 : 0);
     printf("populated_b=%d\n", j706f::slotPopulated(1) ? 1 : 0);
-    return 0;
+    const auto validBit = [](const std::string& s) { return s == "0" || s == "1"; };
+    if (!boot || !validBit(current) || !validBit(active)) return 1;
+    if (android::base::GetProperty("ro.boot.j706f_lab", "") == "1" &&
+        android::base::GetProperty("ro.boot.serialno", "") == "lab") return 0;
+    if (!validBit(bootableA) || !validBit(bootableB) ||
+        !validBit(successfulA) || !validBit(successfulB)) return 1;
+    const uint8_t expectedLun = active == "0" ? j706f::kBootLunAId : j706f::kBootLunBId;
+    return sdeValid && sdaValid && lunValid && lun == expectedLun ? 0 : 1;
 }
 
 int setActive(const char* arg) {

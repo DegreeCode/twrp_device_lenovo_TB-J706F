@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from test_helpers import compile_harnesses, patch_live_text
+from test_helpers import ROOT, compile_harnesses, patch_live_text
 
 
 WIPE_HARNESS = r"""
@@ -68,7 +68,7 @@ static std::string userdataEvents;
 static int formatterCalls = 0;
 static size_t opensAtFormatterExit = 0;
 static bool failGet = false;
-static bool forceUnlockedReadback = false;
+static bool forceReadOnly = false;
 
 static std::string canonical(const char* name) {
     return std::string("/dev/block/by-name/") + name;
@@ -141,7 +141,7 @@ static int fake_ioctl(int fd, unsigned long request, int* arg) {
     assert(request == BLKROGET);
     ++getCalls;
     if (failGet) return -1;
-    int value = forceUnlockedReadback ? 1 : roState[fd];
+    int value = forceReadOnly ? 1 : roState[fd];
     if (it->second == forceGetZeroPath) value = 0;
     *arg = value;
     getValues.push_back(value);
@@ -212,7 +212,7 @@ static void resetIo() {
     getCalls = 0;
     nextFd = 100;
     failGet = false;
-    forceUnlockedReadback = false;
+    forceReadOnly = false;
 }
 
 static void baseSetup() {
@@ -368,7 +368,7 @@ int main() {
     for (int mode = 0; mode < 2; ++mode) {
         baseSetup();
         if (mode == 0) {
-            forceUnlockedReadback = true;
+            forceReadOnly = true;
         } else {
             failGet = true;
         }
@@ -396,6 +396,17 @@ int main() {
     for (const char* part : ALL33) expected.insert(canonical(part));
     std::set<std::string> actual(openedPaths.begin(), openedPaths.end());
     assert(actual == expected);
+
+    // --check-policy must report unlocked devices without repairing them.
+    for (size_t i = 0; i <= 33; ++i) {
+        baseSetup();
+        forceReadOnly = true;
+        if (i < 33) forceGetZeroPath = canonical(ALL33[i]);
+        assert(checkAll33ProtectedRo() == (i == 33));
+        assert(setValues.empty());
+        assert(getCalls == 33 && closedFds.size() == 33);
+        assert(std::set<std::string>(openedPaths.begin(), openedPaths.end()) == expected);
+    }
 
     for (const char* missing : ALL33) {
         baseSetup();
@@ -487,6 +498,13 @@ class Beta6WipePolicyTest(unittest.TestCase):
         cls.binaries = compile_harnesses(
             cls, policy=(WIPE_HARNESS, ("-lcrypto",)), filesystem=(WIPE_FS_HARNESS, ()),
         )
+
+    def test_policy_cli_uses_read_only_check(self):
+        tool = (ROOT / "bootctrl/WipeTool.cpp").read_text()
+        check = tool.split("int checkPolicy() {", 1)[1].split("\n}", 1)[0]
+        self.assertIn("j706f::checkAll33ProtectedRo()", check)
+        self.assertNotIn("verifyAll33ProtectedRo", check)
+        self.assertNotIn("BLKROSET", check)
 
     def test_mocked_wipe_policy(self):
         with tempfile.TemporaryDirectory() as tmp:

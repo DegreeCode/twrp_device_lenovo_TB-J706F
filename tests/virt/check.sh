@@ -12,12 +12,12 @@ if [ -f /omit-misc ] || [ -f /omit-persist ] || [ -f /omit-ssd ] || [ -f /duplic
     if [ -f /omit-ssd ] || [ -f /duplicate-ssd ]; then missing=ssd; fi
     if [ -f /omit-persist ]; then missing=persist; fi
     for i in $(seq 1 30); do
-        if grep -q 'Failing out of recovery due to problem with fstab' /tmp/recovery.log; then break; fi
+        if grep -q 'Failing out of recovery due to partition protection' /tmp/recovery.log; then break; fi
         sleep 1
     done
     grep -m1 "Starting TWRP" /tmp/recovery.log
     grep -m1 "J706F: cannot protect $missing" /tmp/recovery.log
-    grep -m1 'Failing out of recovery due to problem with fstab' /tmp/recovery.log
+    grep -m1 'Failing out of recovery due to partition protection' /tmp/recovery.log
     if grep -q "Set page: 'main2'" /tmp/recovery.log; then exit 1; fi
     sha256sum -c /tmp/before
     if [ -f /duplicate-ssd ]; then

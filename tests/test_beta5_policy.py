@@ -1219,7 +1219,7 @@ enum { INSTALL_SUCCESS, INSTALL_ERROR };
 #define LOGERR(...) ((void)0)
 
 static std::string events;
-static bool preOk, postOk, unlockOk, relockOk, setupOk, markOk, activateOk, intact = true;
+static bool preOk, postOk, unlockOk, relockOk, setupOk, prepareOk, markOk, activateOk, intact = true;
 static bool EnforceProtectedPartitionsRo() {
     const bool first = events.empty();
     events += first ? "pre " : "post ";
@@ -1231,7 +1231,12 @@ namespace j706f {
 struct OtaSlotTransaction {
     std::string token() const { return "test"; }
     bool retainedIntact() const { return intact; }
-    bool begin(const OtaPlan&, std::string*) {
+    std::string targetSlot() const { return "B"; }
+    bool prepare(const OtaPlan&, std::string*) {
+        events += "prepare ";
+        return prepareOk;
+    }
+    bool markUnbootable(std::string*) {
         events += "mark ";
         return markOk;
     }
@@ -1253,6 +1258,13 @@ struct ScopedOtaSlotUnlock {
 };
 }
 
+struct {
+    void Sync_Active_Slot_Display(const std::string& slot) {
+        assert(slot == "B");
+        events += "display ";
+    }
+} PartitionManager;
+
 // The patch contains only fragments of the executor. Simulate its setup
 // return so the real wrapper must handle failures before a child exists.
 static int Execute_Update_Binary(const char*, int*, zip_type, const std::string&, const std::string&) {
@@ -1269,21 +1281,24 @@ int main() {
         assert(Run_Update_Binary("test.zip", &wipe, type, {{"boot_b", 1, "mock"}}, "hashes") == expected);
         assert(events == trace);
     };
-    preOk = postOk = unlockOk = relockOk = setupOk = markOk = activateOk = true;
+    preOk = postOk = unlockOk = relockOk = setupOk = prepareOk = markOk = activateOk = true;
     run(OTHER, INSTALL_ERROR, "");
     run(UPDATE_BINARY_ZIP_TYPE, INSTALL_SUCCESS, "pre setup post ");
     preOk = false;
     run(AB_OTA_ZIP_TYPE, INSTALL_ERROR, "pre ");
     preOk = true;
-    markOk = false;
-    run(AB_OTA_ZIP_TYPE, INSTALL_ERROR, "pre mark relock post ");
-    markOk = true;
+    prepareOk = false;
+    run(AB_OTA_ZIP_TYPE, INSTALL_ERROR, "pre prepare relock post ");
+    prepareOk = true;
     unlockOk = false;
-    run(AB_OTA_ZIP_TYPE, INSTALL_ERROR, "pre mark unlock relock post ");
+    run(AB_OTA_ZIP_TYPE, INSTALL_ERROR, "pre prepare unlock relock post ");
     unlockOk = true;
-    const char* ota = "pre mark unlock setup relock post ";
-    const char* verified = "pre mark unlock setup relock post activate ";
-    run(AB_OTA_ZIP_TYPE, INSTALL_SUCCESS, verified);
+    markOk = false;
+    run(AB_OTA_ZIP_TYPE, INSTALL_ERROR, "pre prepare unlock mark relock post ");
+    markOk = true;
+    const char* ota = "pre prepare unlock mark setup relock post ";
+    const char* verified = "pre prepare unlock mark setup relock post activate ";
+    run(AB_OTA_ZIP_TYPE, INSTALL_SUCCESS, "pre prepare unlock mark setup relock post activate display ");
     activateOk = false;
     run(AB_OTA_ZIP_TYPE, INSTALL_ERROR, verified);
     activateOk = true;
@@ -1350,9 +1365,11 @@ class Beta52PolicyTest(unittest.TestCase):
         execute = wrapper.index("Execute_Update_Binary(")
         relock = wrapper.index("otaGuard.relock()")
         post = wrapper.index("= EnforceProtectedPartitionsRo()", relock)
-        mark = wrapper.index("transaction.begin(")
+        prepare = wrapper.index("transaction.prepare(")
+        mark = wrapper.index("transaction.markUnbootable(")
         activate = wrapper.index("transaction.activateVerified(")
-        self.assertTrue(pre < mark < unlock < execute < relock < post < activate)
+        display = wrapper.index("PartitionManager.Sync_Active_Slot_Display(")
+        self.assertTrue(pre < prepare < unlock < mark < execute < relock < post < activate < display)
 
         executor = " ".join(EXECUTOR.split())
         self.assertNotIn("pipe(pipe_fd);", executor)

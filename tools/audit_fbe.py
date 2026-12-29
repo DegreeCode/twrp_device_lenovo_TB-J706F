@@ -2,6 +2,7 @@
 """Inspect extracted vendor declarations and a target kernel config offline."""
 
 import argparse
+from collections import Counter
 import json
 from pathlib import Path
 import xml.etree.ElementTree as ET
@@ -47,8 +48,11 @@ def main():
             name = hal.findtext("name", "")
             if name in ("android.hardware." + part for part in HALS):
                 services.setdefault(name, []).extend(v.text for v in hal.findall("fqname"))
+    counts = Counter(path.name for path in args.fstab)
+    profiles = {path.name if counts[path.name] == 1 else str(path): inspect_fstab(path)
+                for path in args.fstab}
     print(json.dumps({
-        "vendor_profiles": {f.name: inspect_fstab(f) for f in args.fstab},
+        "vendor_profiles": profiles,
         "declared_services": services,
         "kernel": {k: config.get("CONFIG_" + k, "n") for k in REQUIRED},
         "active_policy": "unknown",

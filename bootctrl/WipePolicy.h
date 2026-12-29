@@ -39,8 +39,9 @@ inline bool sameProtectedDevice(const struct stat& target, const char* name) {
            other.st_rdev == target.st_rdev;
 }
 
-inline bool verifyProtectedGroup(const char* const* names, size_t count,
-                                 bool requireDistinct, std::string* err) {
+template <typename Check>
+inline bool inspectProtectedGroup(const char* const* names, size_t count,
+                                  bool requireDistinct, Check check) {
     bool ok = true;
     std::vector<dev_t> devices;
     for (size_t i = 0; i < count; ++i) {
@@ -51,11 +52,7 @@ inline bool verifyProtectedGroup(const char* const* names, size_t count,
             continue;
         }
         struct stat st{};
-        int lock = 1;
-        int state = 0;
-        bool good = fstat(fd, &st) == 0 && S_ISBLK(st.st_mode) &&
-                    ioctl(fd, BLKROSET, &lock) == 0 &&
-                    ioctl(fd, BLKROGET, &state) == 0 && state == 1;
+        bool good = fstat(fd, &st) == 0 && S_ISBLK(st.st_mode) && check(fd);
         if (good && requireDistinct) {
             if (std::find(devices.begin(), devices.end(), st.st_rdev) !=
                 devices.end()) {
@@ -67,8 +64,25 @@ inline bool verifyProtectedGroup(const char* const* names, size_t count,
         close(fd);
         if (!good) ok = false;
     }
-    if (!ok) setError(err, "protected partition read-only verification failed");
     return ok;
+}
+
+inline bool checkProtectedGroupRo(const char* const* names, size_t count) {
+    return inspectProtectedGroup(names, count, true, [](int fd) {
+        int state = 0;
+        return ioctl(fd, BLKROGET, &state) == 0 && state == 1;
+    });
+}
+
+inline bool verifyProtectedGroup(const char* const* names, size_t count,
+                                 bool requireDistinct, std::string* err) {
+    const bool ok = inspectProtectedGroup(names, count, requireDistinct, [](int fd) {
+        int lock = 1;
+        int state = 0;
+        return ioctl(fd, BLKROSET, &lock) == 0 &&
+               ioctl(fd, BLKROGET, &state) == 0 && state == 1;
+    });
+    return ok || setError(err, "protected partition read-only verification failed");
 }
 
 inline bool verifyPermanentProtectedRo(std::string* err = nullptr) {
@@ -189,6 +203,10 @@ inline bool isWipeAllowedBlock(const std::string& path) {
         }
     }
     return true;
+}
+
+inline bool checkAll33ProtectedRo() {
+    return wipe_detail::checkProtectedGroupRo(kAll33ProtectedNames, kAll33ProtectedCount);
 }
 
 inline bool verifyAll33ProtectedRo() {

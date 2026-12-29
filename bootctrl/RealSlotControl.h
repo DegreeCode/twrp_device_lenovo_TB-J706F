@@ -10,11 +10,29 @@
 
 namespace j706f {
 
+inline bool readSlotGpts(int sde, int sda, std::string_view suffix,
+                         GptDiskImage& boot, GptDiskImage& secondary,
+                         Slots& out, std::string* err = nullptr) {
+    Slots slots{};
+    if (!readGptPair(sde, boot, err) || !inspectBootSlots(boot, suffix, slots, err) ||
+        !readGptPair(sda, secondary, err)) return false;
+    GptDiskImage unchanged;
+    if (planSlotSwitch(boot, slots.active, true, unchanged, err) != SwitchPlanStatus::kAlreadyActive ||
+        planSlotSwitch(secondary, slots.active, false, unchanged, err) != SwitchPlanStatus::kAlreadyActive) {
+        if (err) *err = "J706F: inconsistent active GPT slots";
+        return false;
+    }
+    out = slots;
+    return true;
+}
+
 inline bool readRealSlots(uint32_t current, Slots& out) {
-    android::base::unique_fd fd(open("/dev/block/sde", O_RDONLY | O_CLOEXEC));
-    GptDiskImage disk;
-    return current < 2 && fd.ok() && readGptPair(fd.get(), disk) &&
-           inspectBootSlots(disk, kSuffix[current], out);
+    if (current >= 2) return false;
+    android::base::unique_fd sde(open("/dev/block/sde", O_RDONLY | O_CLOEXEC));
+    android::base::unique_fd sda(open("/dev/block/sda", O_RDONLY | O_CLOEXEC));
+    GptDiskImage boot, secondary;
+    return sde.ok() && sda.ok() &&
+           readSlotGpts(sde.get(), sda.get(), kSuffix[current], boot, secondary, out);
 }
 
 // The recovery installer and the HAL service run in separate processes.
@@ -22,39 +40,7 @@ inline bool readRealSlots(uint32_t current, Slots& out) {
 class RealSlotControl {
   public:
     bool load(uint32_t target, std::string* err) {
-        const auto suffix = property("ro.boot.slot_suffix");
-        if (target >= 2 || (suffix != "_a" && suffix != "_b") || lab() ||
-            property("ro.product.vendor.device") != "J706F") {
-            *err = "J706F: invalid device or slot";
-            return false;
-        }
-        target_ = target;
-        sde_.reset(open("/dev/block/sde", O_RDWR | O_CLOEXEC));
-        sda_.reset(open("/dev/block/sda", O_RDWR | O_CLOEXEC));
-        if (!sde_.ok() || !sda_.ok() || flock(sde_.get(), LOCK_EX | LOCK_NB)) {
-            *err = "J706F: GPT unavailable or busy";
-            return false;
-        }
-        if (!readGptPair(sde_.get(), boot_, err) ||
-            !inspectBootSlots(boot_, suffix, slots_, err) ||
-            !readGptPair(sda_.get(), secondary_, err)) return false;
-        GptDiskImage unchanged;
-        if (planSlotSwitch(boot_, slots_.active, true, unchanged, err) !=
-                SwitchPlanStatus::kAlreadyActive ||
-            planSlotSwitch(secondary_, slots_.active, false, unchanged, err) !=
-                SwitchPlanStatus::kAlreadyActive) {
-            *err = "J706F: inconsistent active GPT slots";
-            return false;
-        }
-        const auto node = findUfsScsiGenericNode(
-            target == 0 ? "/dev/block/by-name/xbl_a" : "/dev/block/by-name/xbl_b");
-        sg_.reset(open(node.c_str(), O_RDWR | O_CLOEXEC));
-        if (!sg_.ok() || !readUfsBootLun(sg_.get(), lun_, err) ||
-            lun_ != slots_.active + 1) {
-            *err = "J706F: UFS boot LUN does not match active slot";
-            return false;
-        }
-        return true;
+        return load(target, err, -1);
     }
 
     bool mark(std::string* err) {
@@ -76,6 +62,36 @@ class RealSlotControl {
 
   private:
     friend class OtaSlotTransaction;
+
+    bool load(uint32_t target, std::string* err, int lockedSda) {
+        const auto suffix = property("ro.boot.slot_suffix");
+        if (target >= 2 || (suffix != "_a" && suffix != "_b") || lab() ||
+            property("ro.product.vendor.device") != "J706F") {
+            *err = "J706F: invalid device or slot";
+            return false;
+        }
+        target_ = target;
+        sde_.reset(open("/dev/block/sde", O_RDWR | O_CLOEXEC));
+        // A duplicate shares the installer's flock. A separate open would
+        // conflict with our own lock when mark() checks it before writing.
+        sda_.reset(lockedSda < 0 ? open("/dev/block/sda", O_RDWR | O_CLOEXEC)
+                                 : fcntl(lockedSda, F_DUPFD_CLOEXEC, 0));
+        if (!sde_.ok() || !sda_.ok() || flock(sde_.get(), LOCK_EX | LOCK_NB)) {
+            *err = "J706F: GPT unavailable or busy";
+            return false;
+        }
+        if (!readSlotGpts(sde_.get(), sda_.get(), suffix, boot_, secondary_, slots_, err))
+            return false;
+        const auto node = findUfsScsiGenericNode(
+            target == 0 ? "/dev/block/by-name/xbl_a" : "/dev/block/by-name/xbl_b");
+        sg_.reset(open(node.c_str(), O_RDWR | O_CLOEXEC));
+        if (!sg_.ok() || !readUfsBootLun(sg_.get(), lun_, err) ||
+            lun_ != slots_.active + 1) {
+            *err = "J706F: UFS boot LUN does not match active slot";
+            return false;
+        }
+        return true;
+    }
 
     bool activate(SwitchMode mode, std::string* err) {
         if (mode == SwitchMode::kVerifiedOta &&
@@ -124,7 +140,7 @@ class RealSlotControl {
 // flag, property, or generic HAL operation can resurrect an interrupted slot.
 class OtaSlotTransaction {
   public:
-    bool begin(const OtaPlan& plan, std::string* err) {
+    bool prepare(const OtaPlan& plan, std::string* err) {
         const auto profile = verifiedOtaProfile(plan);
         if (profile == OtaProfile::kInvalid || lock_.ok()) {
             *err = "J706F: unsupported OTA plan";
@@ -133,21 +149,45 @@ class OtaSlotTransaction {
         const uint32_t target = property("ro.boot.slot_suffix") == "_a" ? 1 : 0;
         RealSlotControl disk;
         if (!disk.load(target, err) || !disk.lockForWrite(err)) return false;
+        if (disk.slots_.active != disk.slots_.current ||
+            !(disk.slots_.flags[disk.slots_.current] & kSuccessful)) {
+            *err = "J706F: OTA source is not active and successful";
+            return false;
+        }
+        retained_.clear();
         if (profile == OtaProfile::kStockDependent &&
             !snapshotStockOta(target, retained_)) {
             *err = "J706F: unverified S630601 firmware or retained AVB chain";
             return false;
         }
-        if (!disk.mark(err)) return false;
         token_ = otaPlanToken(plan, target);
         lock_.reset(disk.sda_.release());
-        marked_ = std::move(disk.boot_);
+        boot_ = std::move(disk.boot_);
         secondary_ = std::move(disk.secondary_);
         target_ = target;
+        phase_ = Phase::kPrepared;
         return true;
     }
 
+    bool markUnbootable(std::string* err) {
+        if (phase_ != Phase::kPrepared) {
+            *err = "J706F: OTA transaction not prepared";
+            return false;
+        }
+        phase_ = Phase::kFinished;
+        RealSlotControl disk;
+        if (!loadUnchanged(disk, err) || !disk.mark(err)) return false;
+        boot_ = std::move(disk.boot_);
+        phase_ = Phase::kMarked;
+        return true;
+    }
+
+    bool begin(const OtaPlan& plan, std::string* err) {
+        return prepare(plan, err) && markUnbootable(err);
+    }
+
     const std::string& token() const { return token_; }
+    std::string targetSlot() const { return target_ < 2 ? (target_ == 0 ? "A" : "B") : ""; }
 
     bool retainedIntact() const {
         if (retained_.empty()) return true;
@@ -156,26 +196,35 @@ class OtaSlotTransaction {
     }
 
     bool activateVerified(std::string* err) {
+        if (phase_ != Phase::kMarked) {
+            *err = "J706F: OTA transaction not marked";
+            return false;
+        }
+        phase_ = Phase::kFinished;
         if (!retainedIntact()) {
-            target_ = 2;
             *err = "J706F: retained OTA partitions changed or unlocked";
             return false;
         }
-        const uint32_t target = std::exchange(target_, 2);
         RealSlotControl disk;
-        if (target >= 2 || !disk.load(target, err)) return false;
-        if (!sameGpt(marked_, disk.boot_) || !sameGpt(secondary_, disk.secondary_)) {
-            *err = "J706F: GPT changed during OTA";
-            return false;
-        }
-        return disk.activate(SwitchMode::kVerifiedOta, err);
+        return loadUnchanged(disk, err) && disk.activate(SwitchMode::kVerifiedOta, err);
     }
 
   private:
+    bool loadUnchanged(RealSlotControl& disk, std::string* err) const {
+        if (!lock_.ok() || !disk.load(target_, err, lock_.get())) return false;
+        if (!sameGpt(boot_, disk.boot_) || !sameGpt(secondary_, disk.secondary_)) {
+            *err = "J706F: GPT changed during OTA";
+            return false;
+        }
+        return true;
+    }
+
     std::string token_;
     std::vector<RetainedImage> retained_;
     android::base::unique_fd lock_;
-    GptDiskImage marked_, secondary_;
+    GptDiskImage boot_, secondary_;
+    enum class Phase { kInitial, kPrepared, kMarked, kFinished };
+    Phase phase_ = Phase::kInitial;
     uint32_t target_ = 2;
 };
 

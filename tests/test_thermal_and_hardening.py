@@ -123,7 +123,15 @@ int main(int argc, char** argv) {
     assert(monitor.readTempC(value, true) && value >= 42 && value < 45);
     writeFile(root + "/thermal_zone2/temp", "garbage\n");
     writeFile(root + "/thermal_zone5/temp", "37600x\n");
+    // Neither subsystem sensor is usable. The remaining core median is 37.5 C.
+    assert(monitor.readTempC(value, true) && value < 42);
+    CpuThermalMonitor fallback(root);
+    assert(fallback.readTempC(value) && value == 38);
+    writeFile(root + "/thermal_zone1/temp", "invalid");
+    assert(unlink((root + "/thermal_zone10/temp").c_str()) == 0);
     assert(!monitor.readTempC(value, true));
+    writeFile(root + "/thermal_zone5/temp", "32000");
+    assert(monitor.readTempC(value, true) && value == 32);
 
     // When no cpuss-*-usr exists, fallback uses median of cpu-*-usr (spike-proof).
     const std::string coreOnly = base + "/core_only";
@@ -448,6 +456,7 @@ int main(int argc, char** argv) {
     assert(verifyArm64ElfUnderRoot(root, "valid64", &err));
     rejected(root, "trunc20", "truncated ELF");
     rejected(root, "bad_type", "ET_REL ELF");
+    rejected(root, "no_phdr", "zero program headers");
     rejected(root, "bad_phdr", "program headers outside file");
     rejected(root, "overflow_phdr", "overflowing program header offset");
 
@@ -494,6 +503,7 @@ class ThermalAndHardeningTest(unittest.TestCase):
             (base / "valid64").write_bytes(make_elf())
             (base / "trunc20").write_bytes(make_elf()[:20])
             (base / "bad_type").write_bytes(make_elf(e_type=1))
+            (base / "no_phdr").write_bytes(make_elf(phnum=0))
             (base / "bad_phdr").write_bytes(
                 make_elf(phoff=64, phentsize=56, phnum=1, size=64))
             (base / "overflow_phdr").write_bytes(

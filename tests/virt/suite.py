@@ -2,6 +2,7 @@
 """Run the diskless J706F recovery matrix and retain per-guest evidence.
 
 Build slot-client.c, io-fault.c and fscrypt.c as static ARM64 Linux executables first.
+Place the test-only ARM64 j706f-stage next to the fscrypt executable.
 Use the same trusted kernel and sideload peer as run.py. The media cases
 require mformat, mkfs.exfat and mkntfs on the host PATH.
 """
@@ -108,6 +109,12 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def has_version(text, version):
+    # twrp.cpp prints TW_VERSION_STR followed by a separate Git revision.
+    return bool(re.search(r"^Starting TWRP 3\.7\.1_12-" + re.escape(version) +
+                          r"(?:-g?[0-9a-f]{7,40}(?:-dirty)?)?(?=\s|$)", text, re.M))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
@@ -123,6 +130,8 @@ def main():
             parser.error("unknown case(s): " + ", ".join(sorted(unknown)))
         selected = [case for case in selected if case[0] in args.only]
     inputs = {k: digest(v) for k, v in vars(args).items() if k not in ("jobs", "out", "only")}
+    if any(name == "privacy" for name, _, _ in selected):
+        inputs["stage"] = digest(args.fscrypt.with_name("j706f-stage"))
     version = re.search(r"^TW_DEVICE_VERSION\s*:=\s*(\S+)$",
                         (HERE.parents[1] / "BoardConfig.mk").read_text(), re.M)[1]
     args.out.mkdir(parents=True, exist_ok=False)
@@ -138,8 +147,7 @@ def main():
         console = folder / "console.log"
         text = console.read_text(errors="replace") if console.exists() else ""
         missing = [marker for marker in checks if marker not in text]
-        if not any(line.startswith("Starting TWRP ") and version in line
-                   for line in text.splitlines()):
+        if not has_version(text, version):
             missing.append(version)
         ok = proc.returncode == 0 and not missing and "LAB PASS" in text.splitlines()
         print(name, "PASS" if ok else "FAIL", flush=True)

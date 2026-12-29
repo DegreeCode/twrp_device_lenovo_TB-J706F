@@ -26,6 +26,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -524,41 +525,51 @@ static bool evictKeyHex(const std::string& hex) {
     return true;
 }
 
-static std::string querySpHandleFromDb(const char* path, int flags) {
+// Success with an empty handle means the setting is absent or zero. A
+// failed query or malformed value must not be treated as an unlocked user.
+static bool querySpHandleFromDb(const char* path, int flags, std::string& hex) {
     sqlite3* db = nullptr;
     if (sqlite3_open_v2(path, &db, flags, nullptr) != SQLITE_OK) {
         if (db) sqlite3_close(db);
-        return "";
+        return false;
     }
     sqlite3_stmt* stmt = nullptr;
     const char* sql = "SELECT value FROM locksettings WHERE name = 'sp-handle' AND user = 0";
-    std::string hex;
+    bool ok = false;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-        if (sqlite3_step(stmt) == SQLITE_ROW) {
-            const uint64_t val = static_cast<uint64_t>(sqlite3_column_int64(stmt, 0));
-            if (val != 0) {
-                char buf[32];
-                snprintf(buf, sizeof(buf), "%llx", static_cast<unsigned long long>(val));
-                hex = buf;
+        const int rc = sqlite3_step(stmt);
+        ok = rc == SQLITE_DONE;
+        if (rc == SQLITE_ROW) {
+            const char* text = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
+            if (text) {
+                char* end = nullptr;
+                errno = 0;
+                const auto value = std::strtoll(text, &end, 10);
+                ok = errno == 0 && end != text && end == text + sqlite3_column_bytes(stmt, 0) &&
+                     sqlite3_step(stmt) == SQLITE_DONE;
+                if (ok && value != 0) {
+                    char buf[32];
+                    snprintf(buf, sizeof(buf), "%llx", static_cast<unsigned long long>(value));
+                    hex = buf;
+                }
             }
         }
         sqlite3_finalize(stmt);
     }
     sqlite3_close(db);
-    return hex;
+    return ok;
 }
 
-static std::string readSpHandleFromDb() {
+static bool readSpHandleFromDb(std::string& hex) {
+    hex.clear();
+    constexpr char path[] = "/data/system/locksettings.db";
+    struct stat st{};
+    if (stat(path, &st) != 0) return errno == ENOENT;
     // WAL-mode locksettings.db must be readable without creating sidecars on RO /data.
-    std::string hex = querySpHandleFromDb(
-        "file:/data/system/locksettings.db?immutable=1",
-        SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX);
-    if (hex.empty()) {
-        hex = querySpHandleFromDb(
-            "/data/system/locksettings.db",
-            SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX);
-    }
-    return hex;
+    constexpr int flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX;
+    if (querySpHandleFromDb("file:/data/system/locksettings.db?immutable=1",
+                            flags | SQLITE_OPEN_URI, hex) && !hex.empty()) return true;
+    return querySpHandleFromDb(path, flags, hex);
 }
 
 static bool readSpblobFile(const std::string& handleHex, const char* suffix, std::string& out) {
@@ -571,35 +582,51 @@ static bool readSpblobFile(const std::string& handleHex, const char* suffix, std
     return false;
 }
 
-static std::string findActiveHandle() {
-    std::string h = readSpHandleFromDb();
-    if (!h.empty()) return h;
+static bool findActiveHandle(std::string& handle) {
+    if (!readSpHandleFromDb(handle)) return false;
+    if (!handle.empty()) return true;
     DIR* dir = opendir("/data/system_de/0/spblob");
-    if (!dir) return "";
-    std::vector<std::string> found;
-    while (auto* ent = readdir(dir)) {
-        std::string name(ent->d_name);
-        if (name.size() > 7 && name.substr(name.size() - 7) == ".spblob") {
-            found.push_back(name.substr(0, name.size() - 7));
+    if (!dir) return errno == ENOENT;
+    bool empty = true;
+    bool ok = true;
+    for (;;) {
+        errno = 0;
+        auto* ent = readdir(dir);
+        if (!ent) {
+            ok = errno == 0;
+            break;
         }
+        const std::string name(ent->d_name);
+        if (name == "." || name == "..") continue;
+        empty = false;
+        if (name.size() < 7 || name.compare(name.size() - 7, 7, ".spblob") != 0) continue;
+        if (!handle.empty() || name.size() == 7) {
+            ok = false;
+            break;
+        }
+        handle = name.substr(0, name.size() - 7);
     }
-    closedir(dir);
-    return found.size() == 1 ? found[0] : "";
+    return closedir(dir) == 0 && ok && (empty || !handle.empty());
 }
 
-static void reportLockType() {
-    const std::string handle = findActiveHandle();
+static bool reportLockType() {
+    std::string handle;
+    if (!findActiveHandle(handle)) {
+        fprintf(stderr, "J706F: unreadable or ambiguous synthetic password metadata\n");
+        return false;
+    }
     if (handle.empty()) {
         puts("lock_type=none");
-        return;
+        return true;
     }
     std::string pwdRaw;
     j706f::PasswordData pwd;
     if (!readSpblobFile(handle, ".pwd", pwdRaw) || !j706f::parsePasswordData(pwdRaw, pwd)) {
-        puts("lock_type=none");
-        return;
+        fprintf(stderr, "J706F: missing or invalid synthetic password .pwd metadata\n");
+        return false;
     }
     printf("lock_type=%s\n", j706f::lockTypeName(pwd.passwordType));
+    return true;
 }
 
 static bool readStdinCredential(std::string& out) {
@@ -646,8 +673,8 @@ static bool unlockCeWithCredential(const sp<IKeymasterDevice>& km,
         cleanseAll();
         return false;
     };
-    const std::string handle = findActiveHandle();
-    if (handle.empty()) {
+    std::string handle;
+    if (!findActiveHandle(handle) || handle.empty()) {
         return fail("J706F: no synthetic password handle found");
     }
     j706f::PasswordData pwd;
@@ -792,8 +819,7 @@ int main(int argc, char** argv) {
     if (argc != 2) return 2;
 
     if (!strcmp(argv[1], "--lock-type")) {
-        reportLockType();
-        return 0;
+        return reportLockType() ? 0 : 1;
     }
 
     ModeInfo mode;
@@ -815,8 +841,7 @@ int main(int argc, char** argv) {
             return 1;
         if (!unlockKeyDir(km, mode, "user0_de", "/data/misc/vold/user_keys/de/0", nullptr, 0))
             return 1;
-        reportLockType();
-        return 0;
+        return reportLockType() ? 0 : 1;
     }
     if (!strcmp(argv[1], "--ce-default")) {
         return unlockKeyDir(km, mode, "user0_ce", "/data/misc/vold/user_keys/ce/0/current", nullptr, 0) ? 0 : 1;

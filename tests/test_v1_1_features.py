@@ -1029,7 +1029,7 @@ class V11FeaturesTest(unittest.TestCase):
             zui_etc = base / "zui_etc"
             zui_etc.mkdir()
             (zui_etc / "j706f-zui14.sha256").write_text(
-                (ROOT / "recovery/root/j706f-zui14.sha256").read_text())
+                (ROOT / "recovery/etc/j706f-zui14.sha256").read_text())
             make_vendor(base, "zui14_real", make_props(), "4.1")
             make_vendor(base, "zui14_km40", make_props(), "4.0")
             make_vendor(

@@ -1,0 +1,26 @@
+Unofficial TWRP device tree for Lenovo TB-J706F
+
+The original device tree and helpers are licensed under the Apache License
+2.0 (see LICENSE). This includes bootctrl/, tools/, tests/, build.py,
+verify_source.py, recovery/etc/*, recovery/*.fstab and
+recovery/root/init.recovery.qcom.rc.
+
+The following files derive from TeamWin projects on the android-12.1 branch.
+
+* patches/super-size.patch and recovery/root/twres/languages/ko.xml
+  GNU General Public License v3.0 (see LICENSE.GPL-3.0)
+  TeamWin/android_bootable_recovery
+  Base commit 5c3d206a5eeb3d446bcda8248a405a4b278bab5c
+
+* patches/update-engine.patch
+  Apache License 2.0 (see LICENSE)
+  TeamWin/android_system_update_engine
+  Base commit f2b67e0969b5c527293e67b364aedce9347272be
+
+* patches/adbd.patch
+  Apache License 2.0 (see LICENSE)
+  TeamWin/android_packages_modules_adb
+  Base commit c302c5023ba271cea0b6ece5785bd08e421d1dc1
+
+This repository distributes source only. No proprietary Lenovo or Qualcomm
+firmware binaries or prebuilt kernel, DTB or DTBO blobs are stored here.

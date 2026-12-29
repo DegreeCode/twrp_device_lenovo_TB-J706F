@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Validate the source-built TB-J706F recovery without connecting a device."""
 import argparse
-from dataclasses import dataclass
 import gzip
 import hashlib
 import os
@@ -19,41 +18,11 @@ from build import GOODIX, ROOT, SIZE, STOCK, digest, entries, require, unpack_bo
 HEALTH_IMPL = 'system/lib64/hw/android.hardware.health@2.0-impl-2.1.so'
 HEALTH_SERVICE = 'android.hardware.health@2.1-service'
 BOOT_HAL = 'system/bin/j706f-boot-hal'
-LEGACY_BOOT_HAL = 'system/lib64/hw/android.hardware.boot@1.0-impl-j706f.so'
+VERSION = 'v1.1.8'
 
 
-@dataclass(frozen=True)
-class ReleaseFeatures:
-    has_thermal: bool = False
-    has_korean: bool = False
-    has_v1_1_ota_and_media: bool = False
-    has_guarded_activation: bool = False
-    separate_maps: bool = False
-
-
-RELEASES = {
-    'v1.0': ReleaseFeatures(),
-    'v1.0.1': ReleaseFeatures(has_thermal=True),
-    'v1.0.2': ReleaseFeatures(has_thermal=True, has_korean=True),
-    'v1.1.0': ReleaseFeatures(has_thermal=True, has_korean=True, has_v1_1_ota_and_media=True),
-    'v1.1.1': ReleaseFeatures(has_thermal=True, has_korean=True, has_v1_1_ota_and_media=True),
-    'v1.1.2': ReleaseFeatures(has_thermal=True, has_korean=True, has_v1_1_ota_and_media=True,
-                              has_guarded_activation=True),
-    'v1.1.3': ReleaseFeatures(has_thermal=True, has_korean=True, has_v1_1_ota_and_media=True,
-                              has_guarded_activation=True),
-    'v1.1.4': ReleaseFeatures(has_thermal=True, has_korean=True, has_v1_1_ota_and_media=True,
-                              has_guarded_activation=True),
-    'v1.1.5': ReleaseFeatures(has_thermal=True, has_korean=True, has_v1_1_ota_and_media=True,
-                              has_guarded_activation=True),
-    'v1.1.6': ReleaseFeatures(has_thermal=True, has_korean=True, has_v1_1_ota_and_media=True,
-                              has_guarded_activation=True),
-    'v1.1.7': ReleaseFeatures(has_thermal=True, has_korean=True, has_v1_1_ota_and_media=True,
-                              has_guarded_activation=True, separate_maps=True),
-}
-
-
-def check_boot_control(files, scratch, path=BOOT_HAL):
-    impl = files.get(path, b'')
+def check_boot_control(files, scratch):
+    impl = files.get(BOOT_HAL, b'')
     require(impl[:5] == b'\x7fELF\x02' and impl[18:20] == b'\xb7\0', 'Boot Control ARM64 implementation')
     require(b'ro.boot.slot_suffix' in impl and b'/dev/block/sde' in impl, 'J706F slot sources')
     require(b'/dev/block/by-name/misc' not in impl, 'unexpected misc boot control')
@@ -61,11 +30,6 @@ def check_boot_control(files, scratch, path=BOOT_HAL):
     symbols = subprocess.check_output(['readelf', '--dyn-syms', '--demangle', '-W', scratch], text=True)
     rc_path = 'system/etc/init/android.hardware.boot@1.2-service.rc'
     rc = files[rc_path]
-    if path == LEGACY_BOOT_HAL:
-        require(re.search(r'FUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+HIDL_FETCH_IBootControl$', symbols, re.M),
-                'missing Boot Control HAL factory')
-        require(b'interface android.hardware.boot@1.0::IBootControl default' in rc, 'Boot HAL service')
-        return
     require('LazyServiceRegistrar::registerService(' in symbols and
             'HIDL_FETCH_IBootControl' not in symbols and 'Passthrough' not in symbols,
             'expected direct lazy Boot HAL registration')
@@ -153,7 +117,7 @@ def check_android_map(text):
     require(not expected, 'incomplete fs_mgr table')
 
 
-def check_dynamic_partitions(files, writable_media, separate_maps=False):
+def check_dynamic_partitions(files):
     require(b'ro.boot.dynamic_partitions=true\n' in files['prop.default'], 'dynamic partitions')
     require(b'service lpdumpd /system/bin/lpdumpd' in files['system/etc/init/lpdumpd.rc'],
             'lpdump binder service')
@@ -162,23 +126,16 @@ def check_dynamic_partitions(files, writable_media, separate_maps=False):
             b'service servicemanager /system/bin/servicemanager' in manager,
             'automatic Binder service manager startup')
     fstab = files['system/etc/recovery.fstab']
-    if separate_maps:
-        check_android_map(fstab.decode())
-        require(fstab == (ROOT / 'recovery/recovery.fstab').read_bytes(), 'Android recovery fstab')
-        fstab = files.get('system/etc/twrp.fstab', b'')
-    else:
-        require('system/etc/twrp.fstab' not in files, 'unexpected TWRP map override')
-    if writable_media:
-        # This is also the single map shipped through v1.1.6.
-        require(fstab == (ROOT / 'recovery/twrp.fstab').read_bytes(), 'TWRP partition map')
+    check_android_map(fstab.decode())
+    require(fstab == (ROOT / 'recovery/recovery.fstab').read_bytes(), 'Android recovery fstab')
+    fstab = files.get('system/etc/twrp.fstab', b'')
+    require(fstab == (ROOT / 'recovery/twrp.fstab').read_bytes(), 'TWRP partition map')
     require('system/bin/exfat-fuse' not in files, 'expected the kernel exFAT driver')
-    check_partition_map(fstab.decode(), usb_otg=True, media=True, backups=True,
-                        flash_os=True, writable_media=writable_media)
+    check_partition_map(fstab.decode())
     print('Verified active-slot fstab, logical mount policy, lpdump and fastbootd.')
 
 
-def check_partition_map(text, usb_otg=False, media=False, backups=False, flash_os=False,
-                        writable_media=False):
+def check_partition_map(text):
     logical = {'system', 'system_ext', 'vendor', 'product'}
     physical = {'boot', 'recovery', 'dtbo', 'vbmeta', 'vbmeta_system'}
     seen = set()
@@ -186,15 +143,13 @@ def check_partition_map(text, usb_otg=False, media=False, backups=False, flash_o
         fields = line.split('#', 1)[0].split()
         if not fields:
             continue
-        if usb_otg and fields[0].startswith('/devices/'):
+        if fields[0].startswith('/devices/'):
             device, mount, fs, options, flags = fields
-            hosts = {'/devices/platform/soc/a600000.ssusb/a600000.dwc3/xhci-hcd.0.auto*': '/usb-otg'}
-            if media:
-                hosts['/devices/platform/soc/8804000.sdhci/mmc_host/mmc0/*'] = '/external_sd'
+            hosts = {'/devices/platform/soc/a600000.ssusb/a600000.dwc3/xhci-hcd.0.auto*': '/usb-otg',
+                     '/devices/platform/soc/8804000.sdhci/mmc_host/mmc0/*': '/external_sd'}
             require(hosts.get(device) == mount and fs == 'vfat', 'unexpected removable host')
             name = mount.removeprefix('/')
-            expected_options = 'rw,nosuid,nodev' if writable_media else 'ro,nosuid,nodev'
-            require(options == expected_options and
+            require(options == 'rw,nosuid,nodev' and
                     flags == 'wait,removable,storage,backup=0,wipeingui=0,canbewiped=0',
                     'removable mount policy')
         elif fields[0] in logical:
@@ -206,21 +161,13 @@ def check_partition_map(text, usb_otg=False, media=False, backups=False, flash_o
         else:
             mount, fs, device, flags = fields
             name = mount.removeprefix('/')
-            if name == 'external_sd' and not media:
-                require(fs == 'vfat' and device == '/dev/block/mmcblk1p1'
-                        and 'fsflags=ro,' in flags, 'microSD')
-            else:
-                require(name in physical and fs == 'emmc', mount)
-                require(device == '/dev/block/by-name/' + name, device)
-                flashimg = int(flash_os and name in ('boot', 'recovery', 'dtbo'))
-                backup = int(backups or flash_os)
-                require(flags == f'flags=slotselect;flashimg={flashimg};backup={backup}',
-                        name)
+            require(name in physical and fs == 'emmc', mount)
+            require(device == '/dev/block/by-name/' + name, device)
+            flashimg = int(name in ('boot', 'recovery', 'dtbo'))
+            require(flags == f'flags=slotselect;flashimg={flashimg};backup=1', name)
         require(name not in seen, 'duplicate ' + name)
         seen.add(name)
-    expected = logical | physical | {'external_sd'}
-    if usb_otg:
-        expected.add('usb-otg')
+    expected = logical | physical | {'external_sd', 'usb-otg'}
     require(seen == expected, 'incomplete partition map')
 
 
@@ -236,15 +183,9 @@ def check_health(files):
     print('Verified Health HAL 2.1 startup and service definition.')
 
 
-def check_usb(files, version):
+def check_usb(files):
     rc = files['init.recovery.qcom.rc']
-    if version in ('v1.1.4', 'v1.1.5', 'v1.1.6', 'v1.1.7'):
-        require(rc == (ROOT / 'recovery/root/init.recovery.qcom.rc').read_bytes(), 'device init')
-    else:
-        # Earlier releases removed f2 in the device rc, after the common init action.
-        require(hashlib.sha256(rc).hexdigest() ==
-                'dfd03cfe70e4b18e57787ebc6ac52e3a3621a0defd7ac7c0dd5839e222d1c32a',
-                'legacy device init')
+    require(rc == (ROOT / 'recovery/root/init.recovery.qcom.rc').read_bytes(), 'device init')
     require(b'libtwrpmtp-ffs.so' in files['system/bin/recovery'], 'MTP linkage')
     for entry in (b'functions/mtp.gs0', b'functions/ffs.adb', b'sys.usb.config=mtp,adb',
                   b'sys.usb.ffs.ready=1', b'idProduct 0x4EE2', b'configs/b.1/f2'):
@@ -284,7 +225,7 @@ def check_ffs_reset(files):
 
 
 def check_vendor_pins(files, filename, expected_count=30):
-    pins = (ROOT / 'recovery/root' / filename).read_bytes()
+    pins = (ROOT / 'recovery/etc' / filename).read_bytes()
     require(files.get('system/etc/' + filename) == pins, 'missing or mismatched ' + filename)
     lines = pins.decode().splitlines()
     require(len(lines) == expected_count, f'expected {expected_count} pins in {filename}')
@@ -305,6 +246,11 @@ def check_vendor_pins(files, filename, expected_count=30):
 
 def check_recovery_policy(files):
     recovery = files['system/bin/recovery']
+    for path, marker in (
+        ('system/lib64/libaosprecovery.so', b'J706F: skipping startup BCB write to keep /misc read-only'),
+        ('system/bin/recovery', b'J706F: keeping /misc read-only; skipping BCB clear'),
+    ):
+        require(marker in files.get(path, b''), 'missing BCB protection in ' + path)
     require(b'J706F: restore destination denied' in recovery and
             b'J706F: RAM target denied' in recovery, 'missing restore write policy')
     require(b'J706F: incompatible boot backup' in recovery and
@@ -360,8 +306,8 @@ def check_recovery_policy(files):
             'missing controlled wipe/format policy')
 
 
-def check_slot_guards(files, boot_hal=BOOT_HAL):
-    hal = files[boot_hal]
+def check_slot_guards(files):
+    hal = files[BOOT_HAL]
     for token in (b'ro.boot.j706f_lab', b'/tmp/j706f-gpt.new', b'liblp.so',
                   b'J706F recovery boot control is read-only'):
         require(token in hal, 'missing slot guard ' + token.decode())
@@ -378,29 +324,35 @@ def check_clock(files):
     recovery = files['system/bin/recovery']
     require(b'J706F: recovery clock from' in recovery and b'JST-9;JSTDT' in recovery,
             'missing recovery clock fix')
-    calibration = ROOT / 'prebuilt/j706f-rtc'
-    if calibration.is_file() and 'j706f-rtc' in files:
-        raw = calibration.read_bytes()
-        require(re.fullmatch(rb'[0-9]{1,10} [0-9]{10}\n', raw) and files.get('j706f-rtc') == raw,
-                'invalid or mismatched RTC calibration')
-    else:
-        require('j706f-rtc' not in files, 'unexpected device calibration')
 
 
-def check_data_mount(files, version):
+def check_public_hygiene(files, allow_local_rtc=False):
+    props = files['prop.default']
+    for marker in (b'/home/', b'/Users/', b'ro.boot.serialno='):
+        require(marker not in props, 'private build information in prop.default')
+    require(not re.search(rb"(?m)^\s*ro\.(?:boot\.)?serialno\s*=", props),
+            'private serial number in prop.default')
+    allowed = {b'ro.build.user': (b'builder', b'root'),
+               b'ro.build.host': (b'j706f', b'j706f.local', b'j706f-build')}
+    for line in props.splitlines():
+        key, sep, value = line.partition(b'=')
+        key = key.strip()
+        if sep and key in allowed:
+            require(value.strip() in allowed[key], 'non-generic ' + key.decode())
+
+    for path in files:
+        if path.rsplit('/', 1)[-1] == 'j706f-rtc':
+            require(allow_local_rtc and path == 'j706f-rtc', 'unexpected device calibration')
+            calibration = ROOT / 'prebuilt/j706f-rtc'
+            require(calibration.is_file() and calibration.read_bytes() == files[path] and
+                    re.fullmatch(rb'[0-9]{1,10} [0-9]{10}\n', files[path]),
+                    'invalid or mismatched RTC calibration')
+
+
+def check_data_mount(files):
     script = files['system/etc/j706f-data.sh']
-    if version not in ('v1.1.6', 'v1.1.7'):
-        # Earlier images embedded the previous mount helper.
-        expected = {
-            'v1.0': '6593ccd3f0c937fd7bfe40700768b33231dc06aeba0bf5571b29d49784c6485f',
-            'v1.0.1': '98a3a4aa9cbbc2697d6ba1792dbf8804b9ab6c6783274d87c7b90f16ddd7df5a',
-            'v1.0.2': '2dd6e696c0ae5857a70907d1f64ad941661ab14c19ec9b45e3000bf7b716c24d',
-            'v1.1.0': '2dd6e696c0ae5857a70907d1f64ad941661ab14c19ec9b45e3000bf7b716c24d',
-        }.get(version, '93ce3c99ff176266206ab2f8cbe62273ecd16b0d27b463b2004b90e19465040c')
-        require(hashlib.sha256(script).hexdigest() == expected, 'unexpected legacy data helper')
-        return
-    require(script == (ROOT / 'recovery/root/j706f-data.sh').read_bytes() and
-            files.get('j706f-data.sh', script) == script, 'unexpected read-only data helper')
+    require(script == (ROOT / 'recovery/etc/j706f-data.sh').read_bytes(),
+            'unexpected read-only data helper')
     profile = files['system/bin/j706f-profile']
     for marker in (b'--check-f2fs', b'J706F: cannot verify a clean read-only F2FS checkpoint',
                    b'ro,inlinecrypt,nodiscard,background_gc=off', b'ro,nodiscard,background_gc=off'):
@@ -424,7 +376,7 @@ def check_relock(files):
     require(files.get('system/bin/twrp'), 'missing MTP shutdown client')
 
 
-def check_security_stack(files, version):
+def check_security_stack(files):
     check_vendor_pins(files, 'j706f-row.sha256')
     require(b'libfscrypttwrp.so' in files['system/bin/j706f-fbe'],
             'missing fscrypt parser dependency')
@@ -432,22 +384,16 @@ def check_security_stack(files, version):
         require(dep in files['system/bin/j706f-fbe'], 'missing passive HAL discovery')
 
     security = files["system/etc/j706f-security.sh"]
-    if version in ('v1.1.6', 'v1.1.7'):
-        require(security == (ROOT / "recovery/root/j706f-security.sh").read_bytes() and
-                files.get("j706f-security.sh", security) == security, "unexpected service gate")
-        check_relock(files)
-    else:
-        require(hashlib.sha256(security).hexdigest() ==
-                '31af34966ba70c08ca0655c15dd3c8ca8ac6280bc052d07cae1b2495c25d912e',
-                'unexpected legacy service gate')
+    require(security == (ROOT / "recovery/etc/j706f-security.sh").read_bytes(),
+            "unexpected service gate")
+    check_relock(files)
     for name in ("qsee", "keymaster", "gatekeeper"):
         require(re.search(r"^service j706f-" + name + r" /vendor/bin/hw/[^\n]+\n    disabled\n    oneshot",
                           files["init.recovery.qcom.rc"].decode(), re.M), "automatic vendor service")
     require(b'hardware_auth_services=' in files["system/bin/j706f-fbe"], "missing HAL health check")
     require("system/bin/j706f-lab-gatekeeper" not in files, "unexpected lab binary")
-    require(b'J706F: export unavailable' in files["system/bin/j706f-stage"], "missing export gate")
     require(files["system/etc/j706f-qseecomd.sh"] ==
-            (ROOT / "recovery/root/j706f-qseecomd.sh").read_bytes(), "missing qseecomd wrapper")
+            (ROOT / "recovery/etc/j706f-qseecomd.sh").read_bytes(), "missing qseecomd wrapper")
     require(re.search(r"^service j706f-qseecomd /system/bin/sh /system/etc/j706f-qseecomd\.sh\n    disabled\n    oneshot",
                       files["init.recovery.qcom.rc"].decode(), re.M), "automatic qseecomd service")
     require(b'J706F: /data read-only safety check failed' in files["system/bin/j706f-decrypt"],
@@ -457,13 +403,10 @@ def check_security_stack(files, version):
             b'ro.build.version.security_patch=2023-08-05\n' in props and
             b'ro.vendor.build.security_patch=2023-08-05\n' in props,
             "missing ROW Keymaster OS/patchlevel props")
-    check_data_mount(files, version)
+    check_data_mount(files)
     require(b'gatekeeper rejected credential' in files["system/bin/j706f-decrypt"],
             "missing synthetic password credential path")
 
-    require(files["system/etc/j706f-profiles.conf"] ==
-            (ROOT / "recovery/root/j706f-profiles.conf").read_bytes(),
-            "missing security profile manifest")
     profile = files["system/bin/j706f-profile"]
     for marker in (b'row_a11_s630601', b'zui14_a12', b'custom_rom'):
         require(marker in profile,
@@ -474,8 +417,13 @@ def check_security_stack(files, version):
                 'missing profile tool in ' + script)
 
 
-def check_ramdisk(files, version, scratch):
-    features = RELEASES[version]
+def check_ramdisk(files, version, scratch, allow_local_rtc=False):
+    require(version == VERSION, 'unsupported release')
+    for path in ('j706f-data.sh', 'j706f-security.sh', 'j706f-qseecomd.sh',
+                 'j706f-row.sha256', 'j706f-zui14.sha256', 'j706f-profiles.conf',
+                 'system/etc/j706f-profiles.conf', 'system/bin/j706f-stage'):
+        require(path not in files, 'unexpected ramdisk entry ' + path)
+    check_public_hygiene(files, allow_local_rtc)
     for name in ('init', 'adbd', 'recovery'):
         elf = files['system/bin/' + name]
         require(elf[:5] == b'\x7fELF\x02' and elf[18:20] == b'\xb7\0', name)
@@ -483,22 +431,19 @@ def check_ramdisk(files, version, scratch):
     for path in ('twres/ui.xml', 'init.recovery.service.rc'):
         require(files[path], path)
     recovery = files['system/bin/recovery']
-    require(('3.7.1_12-J706F-' + version).encode() in recovery, 'TWRP build identifier')
+    require(re.search(rb"(?:^|[^0-9A-Za-z._-])3\.7\.1_12-J706F-" + re.escape(version.encode()) +
+                      rb"(?:[^0-9A-Za-z._-]|$)", recovery), 'TWRP build identifier')
     check_theme_and_touch(files)
     check_recovery_policy(files)
-    boot_hal = BOOT_HAL if version in ('v1.1.6', 'v1.1.7') else LEGACY_BOOT_HAL
-    check_boot_control(files, scratch, boot_hal)
-    check_slot_guards(files, boot_hal)
+    check_boot_control(files, scratch)
+    check_slot_guards(files)
     check_clock(files)
     check_health(files)
-    check_security_stack(files, version)
-    check_usb(files, version)
-    if version in ('v1.1.4', 'v1.1.5', 'v1.1.6', 'v1.1.7'):
-        check_mtp_reconnect(files)
-    if version in ('v1.1.5', 'v1.1.6', 'v1.1.7'):
-        check_ffs_reset(files)
-    check_dynamic_partitions(files, writable_media=features.has_v1_1_ota_and_media,
-                             separate_maps=features.separate_maps)
+    check_security_stack(files)
+    check_usb(files)
+    check_mtp_reconnect(files)
+    check_ffs_reset(files)
+    check_dynamic_partitions(files)
     require('system/etc/twrp.flags' not in files, 'unexpected mount overrides')
     props = files['prop.default']
     require(b'ro.product.vendor.device=J706F\n' in props, 'device')
@@ -507,60 +452,52 @@ def check_ramdisk(files, version, scratch):
 
     tools = ('lpdump', 'lpdumpd', 'servicemanager', 'fastbootd', 'mount.ntfs',
              HEALTH_SERVICE, 'hwservicemanager',
-             'j706f-fbe', 'j706f-stage', 'j706f-decrypt', 'j706f-bootctl',
-             'j706f-profile', 'j706f-wipe')
-    if boot_hal == LEGACY_BOOT_HAL:
-        tools += ('android.hardware.boot@1.2-service',)
-    extra_paths = (boot_hal, HEALTH_IMPL) + tuple('system/lib64/' + name + '.so' for name in (
+             'j706f-fbe', 'j706f-decrypt', 'j706f-bootctl',
+             'j706f-profile', 'j706f-wipe', 'update_engine_sideload')
+    extra_paths = (BOOT_HAL, HEALTH_IMPL) + tuple('system/lib64/' + name + '.so' for name in (
         'android.hardware.gatekeeper@1.0', 'android.hardware.keymaster@4.0',
         'android.hardware.keymaster@4.1', 'android.hidl.allocator@1.0',
         'android.hidl.memory@1.0', 'libhidlmemory', 'libion', 'libxml2', 'libsqlite'))
 
-    if features.has_thermal:
-        require(b'J706F: CPU thermal sensor ready' in recovery,
-                'missing J706F CPU thermal sensor')
-    if features.has_korean:
-        require(files.get('twres/languages/ko.xml') ==
-                (ROOT / 'recovery/root/twres/languages/ko.xml').read_bytes(),
-                'missing or mismatched Korean language pack')
-        require(bool(files.get('twres/fonts/DroidSansFallback.ttf')),
-                'missing CJK/Hangul fallback font for Korean language pack')
-    if features.has_v1_1_ota_and_media:
-        tools += ('update_engine_sideload',)
-        check_vendor_pins(files, 'j706f-zui14.sha256')
-        rc_text = files["init.recovery.qcom.rc"].decode()
-        require(re.search(
-            r"^service j706f-keymaster-41 /vendor/bin/hw/android\.hardware\.keymaster@4\.1-service-qti\n"
-            r"    disabled\n    oneshot\n    user system\n    group system drmrpc\n"
-            r"    setenv LD_LIBRARY_PATH /system/lib64:/vendor/lib64:/vendor/lib64/hw\n"
-            r"    seclabel u:r:recovery:s0",
-            rc_text, re.M), "missing Keymaster 4.1 service")
-        require(b"J706F: controlled A/B payload.bin OTA allowed" in recovery,
-                "missing controlled A/B OTA policy")
-    if features.has_guarded_activation:
-        check_ota_activation(files, boot_hal)
-    if version in ('v1.1.3', 'v1.1.4', 'v1.1.5', 'v1.1.6', 'v1.1.7'):
-        for marker in (b'J706F: unverified S630601 firmware or retained AVB chain',
-                       b'J706F: retained OTA partitions changed or unlocked'):
-            require(marker in recovery, 'missing stock-dependent OTA guard')
-        for marker in (b'J706F: refusing physical partition unlock',
-                       b'J706F: OTA envelope changed before installation',
-                       b'J706F: refusing mismatched OTA manifest before writes',
-                       b'J706F: verified partitions do not match OTA plan'):
-            require(marker in files['system/bin/update_engine_sideload'],
-                    'missing sideload plan verification')
-        # Short XML keys such as fqname can be inlined as ARM instructions.
-        # Check the HIDL interface names and instance suffix in the profile ELF.
-        for marker in (b'IKeymasterDevice', b'IGatekeeper', b'/default', b'interface'):
-            require(marker in files['system/bin/j706f-profile'],
-                    'missing VINTF profile marker ' + marker.decode())
+    require(b'J706F: CPU thermal sensor ready' in recovery,
+            'missing J706F CPU thermal sensor')
+    require(files.get('twres/languages/ko.xml') ==
+            (ROOT / 'recovery/root/twres/languages/ko.xml').read_bytes(),
+            'missing or mismatched Korean language pack')
+    require(bool(files.get('twres/fonts/DroidSansFallback.ttf')),
+            'missing CJK/Hangul fallback font for Korean language pack')
+    check_vendor_pins(files, 'j706f-zui14.sha256')
+    rc_text = files["init.recovery.qcom.rc"].decode()
+    require(re.search(
+        r"^service j706f-keymaster-41 /vendor/bin/hw/android\.hardware\.keymaster@4\.1-service-qti\n"
+        r"    disabled\n    oneshot\n    user system\n    group system drmrpc\n"
+        r"    setenv LD_LIBRARY_PATH /system/lib64:/vendor/lib64:/vendor/lib64/hw\n"
+        r"    seclabel u:r:recovery:s0",
+        rc_text, re.M), "missing Keymaster 4.1 service")
+    require(b"J706F: controlled A/B payload.bin OTA allowed" in recovery,
+            "missing controlled A/B OTA policy")
+    check_ota_activation(files)
+    for marker in (b'J706F: unverified S630601 firmware or retained AVB chain',
+                   b'J706F: retained OTA partitions changed or unlocked'):
+        require(marker in recovery, 'missing stock-dependent OTA guard')
+    for marker in (b'J706F: refusing physical partition unlock',
+                   b'J706F: OTA envelope changed before installation',
+                   b'J706F: refusing mismatched OTA manifest before writes',
+                   b'J706F: verified partitions do not match OTA plan'):
+        require(marker in files['system/bin/update_engine_sideload'],
+                'missing sideload plan verification')
+    # Short XML keys such as fqname can be inlined as ARM instructions.
+    # Check the HIDL interface names and instance suffix in the profile ELF.
+    for marker in (b'IKeymasterDevice', b'IGatekeeper', b'/default', b'interface'):
+        require(marker in files['system/bin/j706f-profile'],
+                'missing VINTF profile marker ' + marker.decode())
     check_dependencies(files, scratch, tools, extra_paths)
 
 
-def check_ota_activation(files, boot_hal=BOOT_HAL):
+def check_ota_activation(files):
     for path, marker in (
-            (boot_hal, b'J706F: OTA mark rejected'),
-            (boot_hal, b'J706F: OTA already running or lock unavailable'),
+            (BOOT_HAL, b'J706F: OTA mark rejected'),
+            (BOOT_HAL, b'J706F: OTA already running or lock unavailable'),
             ('system/bin/recovery', b'J706F: verified OTA activation failed'),
             ('system/bin/update_engine_sideload', b'J706F: refusing download without unbootable target'),
             ('system/bin/update_engine_sideload', b'J706F: deferring activation to recovery')):
@@ -589,14 +526,16 @@ def check(args, tmp):
             require(token in cmdline, token)
     rd = Path(built[built.index('--ramdisk')+1])
     files = {n: b for n, _, b in entries(gzip.decompress(rd.read_bytes()))}
-    check_ramdisk(files, args.version, tmp / 'elf')
+    check_ramdisk(files, args.version, tmp / 'elf', allow_local_rtc=args.allow_local_rtc)
     print('Verified J706F header, kernel, DTB, recovery DTBO, ARM64 binaries, properties and mounts.')
     print(digest(image), args.image.name)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=RELEASES, default='v1.1.7')
+    parser.add_argument('--version', choices=(VERSION,), default=VERSION)
+    parser.add_argument('--allow-local-rtc', action='store_true',
+                        help='allow matching prebuilt/j706f-rtc for a private build')
     for option in ('stock', 'image', 'tools'):
         parser.add_argument('--' + option, type=Path, required=True)
     with tempfile.TemporaryDirectory() as directory:

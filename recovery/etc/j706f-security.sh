@@ -111,7 +111,8 @@ sha256sum /tmp/j706f-ssd.img >/tmp/j706f-ssd.sha256
 chown system:drmrpc /dev/qseecom && chmod 0660 /dev/qseecom
 chown system:system /dev/ion && chmod 0664 /dev/ion
 chown system:system /dev/0:0:0:49476 && chmod 0600 /dev/0:0:0:49476
-setprop vendor.sys.listeners.registered "" || true
+setprop vendor.sys.listeners.registered "" || fail 'cannot clear QSEECom listener state'
+test "$(getprop vendor.sys.listeners.registered)" != true || fail 'stale QSEECom listener state'
 start j706f-qseecomd
 ready=0
 for n in $(seq 1 100); do

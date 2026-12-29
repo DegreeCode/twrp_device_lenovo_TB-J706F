@@ -32,7 +32,7 @@ int checkPolicy() {
         ust.st_rdev != mst.st_rdev;
     const bool formatters = access("/system/bin/mke2fs", X_OK) == 0 &&
                             access("/system/bin/make_f2fs", X_OK) == 0;
-    const bool all33 = j706f::verifyAll33ProtectedRo();
+    const bool all33 = j706f::checkAll33ProtectedRo();
     const bool ok = permanentBlocked && miscBlocked && distinct &&
                     formatters && all33;
 

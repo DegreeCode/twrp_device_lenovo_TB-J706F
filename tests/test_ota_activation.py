@@ -143,6 +143,8 @@ int main() {
         a.CompletePostinstall(ErrorCode::kFilesystemVerifierError);
         assert(!a.finished && a.result == ErrorCode::kFilesystemVerifierError);
         for (int i = 0; i < 6; ++i) {
+            a.result = ErrorCode::kSuccess;
+            a.finished = false;
             auto& parts = a.install_plan_.partitions;
             parts = a.manifest_.parts;
             if (i == 0) parts.back().target_size = 0;
@@ -197,6 +199,14 @@ bool snapshotStockOta(uint32_t slot, std::vector<RetainedImage>& out) {
     return compatible;
 }
 }
+// Count actual GPT writes, including any rewrite of identical bytes.
+// fakeWriteCalls counts only UFS boot LUN changes.
+static int gptWrites;
+extern "C" ssize_t __real_pwrite(int, const void*, size_t, off_t);
+extern "C" ssize_t __wrap_pwrite(int fd, const void* data, size_t size, off_t offset) {
+    ++gptWrites;
+    return __real_pwrite(fd, data, size, offset);
+}
 static std::string dir;
 static bool populated;
 static std::string property(const std::string& name) {
@@ -225,24 +235,32 @@ int main(int argc, char** argv) {
         writeRawImage(boot, makeSde());
         writeRawImage(secondary, makeSda());
         fakeLun = 1;
-        fakeWriteCalls = 0;
+        gptWrites = fakeWriteCalls = 0;
         const auto parts = makePlan(full);
         if (!full) {
             j706f::OtaSlotTransaction incompatible;
             compatible = false;
-            assert(!incompatible.begin(parts, &error));
+            assert(!incompatible.prepare(parts, &error));
             assert(sameImage(readDiskImage(boot), makeSde()));
             compatible = true;
         }
         {
             j706f::OtaSlotTransaction ota;
-            assert(!ota.begin({{"boot", 1, "short"}}, &error));
+            assert(!ota.prepare({{"boot", 1, "short"}}, &error));
             assert(sameImage(readDiskImage(boot), makeSde()));
-            assert(ota.begin(parts, &error));
+            assert(ota.prepare(parts, &error));
             j706f::OtaSlotTransaction concurrent;
-            assert(!concurrent.begin(parts, &error));
+            assert(!concurrent.prepare(parts, &error));
+            assert(!ota.activateVerified(&error));
+            assert(gptWrites == 0 && fakeWriteCalls == 0);
+            assert(sameImage(readDiskImage(boot), makeSde()));
+            assert(sameImage(readDiskImage(secondary), makeSda()));
+            assert(ota.markUnbootable(&error));
+            assert(gptWrites > 0 && !ota.markUnbootable(&error));
+            const int writesAfterMark = gptWrites;
             j706f::RealSlotControl hal;
             assert(hal.load(1, &error) && hal.mark(&error));
+            assert(gptWrites == writesAfterMark);
             populated = true;
             assert(!hal.activateManual(&error));
             assert(error.find("OTA already running") != std::string::npos);
@@ -262,7 +280,8 @@ int main(int argc, char** argv) {
         if (!full) {
             for (bool changed : {true, false}) {
                 j706f::OtaSlotTransaction failed;
-                assert(failed.begin(parts, &error));
+                assert(failed.prepare(parts, &error));
+                assert(failed.markUnbootable(&error));
                 if (changed) ++retainedVersion;
                 else compatible = false;
                 assert(!failed.retainedIntact());
@@ -280,11 +299,16 @@ int main(int argc, char** argv) {
                j706f::SwitchPlanStatus::kReady);
         assert(j706f::planSlotSwitch(makeSda(), 1, false, nextSecondary, &error) ==
                j706f::SwitchPlanStatus::kReady);
+        // Both GPT pairs are individually valid but disagree on active slot.
+        writeRawImage(secondary, nextSecondary);
+        assert(!j706f::readRealSlots(0, slots));
+        writeRawImage(secondary, makeSda());
+        assert(j706f::readRealSlots(0, slots) && slots.active == 0);
         for (int stage = 1; stage <= 8; ++stage) {
             if (stage <= 4) writeStagedImage(boot, marked, nextBoot, stage);
             else writeStagedImage(secondary, makeSda(), nextSecondary, stage - 4);
             j706f::OtaSlotTransaction split;
-            assert(!split.begin(parts, &error));
+            assert(!split.prepare(parts, &error));
             assert(fakeWriteCalls == 0);
         }
         writeRawImage(boot, marked);
@@ -292,7 +316,8 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 5; ++i) {
             j706f::OtaSlotTransaction retry;
             assert(!retry.activateVerified(&error));
-            assert(retry.begin(parts, &error));
+            assert(retry.prepare(parts, &error));
+            assert(retry.markUnbootable(&error));
             populated = i != 0;
             if (i == 1) fakeLun = 2;
             if (i == 2) {
@@ -320,7 +345,7 @@ int main(int argc, char** argv) {
 """
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "transaction"
-            compile_cpp(source, binary, libs=("-lz", "-Wl,--wrap=ioctl"))
+            compile_cpp(source, binary, libs=("-lz", "-Wl,--wrap=ioctl", "-Wl,--wrap=pwrite"))
             subprocess.run([binary, tmp], check=True)
 
     def test_retained_hashes_and_locks(self):

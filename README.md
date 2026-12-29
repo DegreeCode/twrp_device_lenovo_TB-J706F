@@ -1,6 +1,6 @@
-# Unofficial TWRP 12.1 for Lenovo TB-J706F (`J706F-v1.1.7`)
+# Unofficial TWRP 12.1 for Lenovo TB-J706F (`J706F-v1.1.8`)
 
-This unofficial TWRP 12.1 device tree targets the **Lenovo Tab P11 Pro (TB-J706F, Snapdragon 730G)**. Device testing used S630601 ROW (Android 11). The recovery includes live CPU temperature reporting and a Korean UI under **Settings → Language**.
+This unofficial TWRP 12.1 device tree targets the **Lenovo Tab P11 Pro (TB-J706F, Snapdragon 730G)**. Earlier device testing used S630601 ROW (Android 11). The recovery includes live CPU temperature reporting and a Korean UI under **Settings → Language**.
 
 ## Partition maps
 
@@ -12,7 +12,7 @@ metadata and factory partitions.
 
 ## Safety model
 
-- **Partition protection.** Recovery locks 33 ROW partitions read-only at startup. The [19 permanently protected partitions](SECURITY.md#security-model--safety-invariants) stay locked throughout recovery operations. Slot switching requires a populated target.
+- **Partition protection.** Recovery locks 33 ROW partitions read-only before parsing startup arguments. It reads the bootloader control block (BCB) in `/misc` without writing or clearing it. The [19 permanently protected partitions](SECURITY.md#security-model--safety-invariants) stay locked throughout recovery operations. Slot switching requires a populated target.
 - **Images and backups.** Verified image flashing targets only active-slot `boot`, `recovery`, and `dtbo`. Raw restores check the device profile, slot, partition, size, and SHA-256 digest. Use removable media for backups or `/tmp` for temporary copies. Decrypted `/sdcard` is a **read-only restore source**.
 - **Storage.** Allowlisted microSD (`/external_sd`) and USB-C OTG (`/usb-otg`) hosts mount with `rw,nosuid,nodev`. Logical partitions mount with `ro,noload`. File-based encryption (FBE) sessions mount `/data` read-only and expose `/sdcard` read-only over MTP.
 - **Wipes.** Format Data locks `/data` and evicts keys before formatting, while Factory Reset fails closed when `/data/unencrypted` is present to avoid deleting the FBE keys needed to read encrypted `/data/media`.
@@ -24,13 +24,13 @@ metadata and factory partitions.
 - `j706f-fbe` (`--status`, `--check-hardware`) checks storage isolation, fscrypt policies, and security HALs.
 - `j706f-profile` (`--inspect`, `--check`, `--env`) identifies and verifies the installed vendor profile.
 - `j706f-decrypt`, `j706f-data.sh`, and `j706f-security.sh` manage read-only FBE sessions.
-- `j706f-stage` stages encrypted files in `tmpfs` without writing to the source.
 - `j706f-bootctl` (`--status`, `--set-active A|B`) checks slot occupancy and controls the active slot.
-- `j706f-wipe` (`--check-policy`, `--dry-run-factory-reset /tmp/...`) checks wipe policy and exercises the media-preserving wiper on a `/tmp/` scratch directory (deletes non-`media` entries inside that `/tmp/` directory without touching `/data` or block devices).
+- `j706f-wipe --check-policy` is read-only. It checks all 33 block locks with `BLKROGET` and fails if any is missing. It never issues `BLKROSET`.
+- `j706f-wipe --dry-run-factory-reset /tmp/...` **deletes non-`media` entries** inside the supplied scratch directory. Use a disposable directory under `/tmp/`.
 
 ## Build Instructions
 
-Use Bash on Linux x86-64 with Git, Android Repo, Python 3, rsync, and standard Android build dependencies. Start in this device tree and point to files extracted from the Lenovo S630601 ROW firmware.
+Use Bash on Linux x86-64 with Git, Android Repo, Python 3.11+, rsync, and standard Android build dependencies. Host tests also need a C++17 compiler, binutils, and the zlib and OpenSSL development headers. Start in this device tree and point to files extracted from the Lenovo S630601 ROW firmware.
 
 ```bash
 DEVICE_TREE="$PWD"
@@ -45,7 +45,7 @@ repo init -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aos
 repo sync -c -j8 --no-tags --no-clone-bundle
 ```
 
-Apply the recovery and update_engine patches, sync the device tree, and prepare stock kernel/DTB/DTBO/Goodix blobs.
+Use a fresh build tree with the TeamWin revisions listed in [NOTICE](NOTICE). Apply `super-size.patch` and `update-engine.patch` below, then sync the device tree. Running `build.py --prepare` from the synced copy at `device/lenovo/J706F` applies the third patch, `patches/adbd.patch`, to `packages/modules/adb`. It also extracts the kernel, DTB and recovery DTBO and copies the verified Goodix configuration into the local `prebuilt/` directory.
 
 ```bash
 DEVICE="$BUILD_ROOT/device/lenovo/J706F"
@@ -65,19 +65,20 @@ python3 -B "$DEVICE/build.py" --prepare \
     --tools "$BUILD_ROOT/system/tools/mkbootimg" --out "$BUILD_ROOT/out"
 ```
 
-Build and verify the `v1.1.7` recovery image.
+Build and verify the `v1.1.8` recovery image with generic build properties. Keep `prebuilt/j706f-rtc` out of public builds. For a private build, `--allow-local-rtc` permits only a calibration matching that local file. Pass the verifier a tools directory containing both `avbtool.py` and `unpack_bootimg.py`.
 
 ```bash
 cd "$BUILD_ROOT"
 export ALLOW_MISSING_DEPENDENCIES=true
+export BUILD_USERNAME=builder BUILD_HOSTNAME=j706f
 source build/envsetup.sh
 lunch twrp_J706F-eng
 mka recoveryimage
 
 # Host unit tests and image verifier
-cd "$DEVICE_TREE"
+cd "$DEVICE"
 python3 -m unittest discover -v tests
-python3 verify_source.py --version v1.1.7 \
+python3 verify_source.py --version v1.1.8 \
     --stock "$STOCK" \
     --image "$BUILD_ROOT/out/target/product/J706F/recovery.img" \
     --tools /path/to/avb-and-mkbootimg-tools
@@ -88,7 +89,8 @@ The output image is `out/target/product/J706F/recovery.img`.
 ## Known Limitations
 
 - Physical microSD hotplug, USB-C OTG backups, and Lenovo stylus input still need hardware testing.
-- Full A/B OTA installation and live slot switching still need a populated slot B.
+- `v1.1.8` prevents the startup `/misc` write in code. Host tests cover the guards. Zero BCB writes and a direct reboot to Android after a RAM boot still need live verification on both slots. An existing BCB request remains in place.
+- The six-image OTA profile, interrupted updates and automatic bootloader fallback still need hardware testing.
 - ZUI 14 and Android 12+ custom ROM FBE need live validation. Recovery refuses decryption for KeyMint AIDL and `metadata_encryption` profiles.
 - Flashed-recovery and destructive end-to-end checks remain open. See [TODO.md](TODO.md) for the validation plan.
 
@@ -120,7 +122,8 @@ The output image is `out/target/product/J706F/recovery.img`.
 
 ## License & Disclaimer
 
-- **Device Tree (`LICENSE`)**: Original device tree files, helper utilities (`bootctrl/`, `tools/`, `tests/`, `build.py`, `verify_source.py`, and scripts) are licensed under the **Apache License 2.0** (see [LICENSE](LICENSE)).
-- **TWRP Recovery Patch (`patches/super-size.patch`)**: Modifies upstream TWRP (`bootable/recovery`) and is distributed under the upstream **GNU General Public License v3.0 (GPL-3.0)** alongside the [TWRP 12.1 manifest](https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp).
-- **Stock Firmware Components**: This repository contains **no** proprietary Lenovo/Qualcomm binaries. At build time, `build.py --prepare` extracts the stock Linux kernel (GPL-2.0; official `TB-J706F` kernel source packages are published on Lenovo Support), DTB/DTBO, and Goodix touch configuration from the user's own S630601 ROW firmware.
-- **Disclaimer**: This is an **unofficial** community port and is not affiliated with or endorsed by Lenovo or TeamWin. It is provided **"AS IS"** without warranty of any kind—use at your own risk and always back up your stock partitions first.
+The original device tree and helpers, `patches/adbd.patch` and `patches/update-engine.patch` are licensed under the [Apache License 2.0](LICENSE) (Apache-2.0). The recovery patch `patches/super-size.patch` and Korean translation `recovery/root/twres/languages/ko.xml` are licensed under the [GNU General Public License v3.0](LICENSE.GPL-3.0) (GPL-3.0). [NOTICE](NOTICE) lists the TeamWin projects, branches and base commits.
+
+**Source-only distribution.** This repository contains no proprietary Lenovo or Qualcomm firmware binaries and no prebuilt kernel, DTB or DTBO blobs. Supply your own S630601 ROW firmware and keep extracted files, calibration data and built images local.
+
+This unofficial community port has no affiliation with or endorsement from Lenovo or TeamWin. It comes without warranty. Use it at your own risk and back up your stock partitions first.

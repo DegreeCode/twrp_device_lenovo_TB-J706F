@@ -562,16 +562,17 @@ inline bool verifyArm64ElfUnderRoot(const std::string& vendor_root,
     if (version != 1) {
         return fail("unexpected ELF version: " + rel_path);
     }
-    if (phnum > 0) {
-        if (phentsize < 56) {
-            return fail("invalid ELF program header size: " + rel_path);
-        }
-        const uint64_t tableBytes =
-            static_cast<uint64_t>(phentsize) * static_cast<uint64_t>(phnum);
-        const uint64_t fileSize = static_cast<uint64_t>(st.st_size);
-        if (phoff > fileSize || tableBytes > fileSize - phoff) {
-            return fail("ELF program headers out of bounds: " + rel_path);
-        }
+    if (phnum == 0) {
+        return fail("missing ELF program headers: " + rel_path);
+    }
+    if (phentsize < 56) {
+        return fail("invalid ELF program header size: " + rel_path);
+    }
+    const uint64_t tableBytes =
+        static_cast<uint64_t>(phentsize) * static_cast<uint64_t>(phnum);
+    const uint64_t fileSize = static_cast<uint64_t>(st.st_size);
+    if (phoff > fileSize || tableBytes > fileSize - phoff) {
+        return fail("ELF program headers out of bounds: " + rel_path);
     }
     return true;
 }

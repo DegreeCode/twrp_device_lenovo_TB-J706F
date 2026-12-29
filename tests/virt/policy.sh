@@ -13,9 +13,18 @@ echo '0000000000000000000000000000000000000000000000000000000000000000  boot.emm
 timeout 60 twrp restore "$folder" B >/tmp/restore-denied 2>&1 || true
 grep 'J706F: missing or invalid raw restore digest' /tmp/recovery.log
 mv /tmp/orig.sha2 "$folder/boot.emmc.win.sha2"
-# Controlled A/B OTA payload is allowed on real J706F with scoped slot unlock/relock.
-timeout 60 twrp install /ota-valid.zip >/tmp/ota-allowed 2>&1 || true
-grep 'J706F: controlled A/B payload.bin OTA allowed' /tmp/recovery.log
+# This guest has no UFS disks. Accept the envelope but require preparation
+# to stop at GPT discovery. The CLI can return 0 even on an ORS failure.
+first_line=$(($(wc -l </tmp/recovery.log) + 1))
+ota_rc=0
+timeout 60 twrp install /ota-valid.zip >/tmp/ota-allowed 2>&1 || ota_rc=$?
+case "$ota_rc" in
+    0|1) ;;
+    *) cat /tmp/ota-allowed >&2; exit "$ota_rc" ;;
+esac
+tail -n "+$first_line" /tmp/recovery.log >/tmp/ota-result
+grep -F 'J706F: controlled A/B payload.bin OTA allowed' /tmp/ota-result
+grep -F 'J706F: OTA preparation failed: J706F: GPT unavailable or busy' /tmp/ota-result
 test "$(blockdev --getro /dev/block/by-name/boot_b)" = 1
 # Controlled non-OTA update-binary ZIP runs while preserving 33-partition RO locks.
 timeout 60 twrp install /good.zip

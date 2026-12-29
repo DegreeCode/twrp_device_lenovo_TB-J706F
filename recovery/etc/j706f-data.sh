@@ -18,29 +18,36 @@ slot=$(getprop ro.boot.slot_suffix)
 case "$slot" in _a|_b) ;; *) fail 'unsupported slot' ;; esac
 vendor_name="vendor${slot}"
 
+verify_media_mount() {
+    # A bind mount shares userdata's device number. Check its root too, and
+    # reject stacked mounts even if the topmost one looks like ours.
+    userdata_dev=$(cat /sys/class/block/sda15/dev) || return 1
+    awk -v dev="$userdata_dev" -v require_ro="$1" '
+        $5 == "/sdcard" {
+            count++
+            if ($3 != dev || $4 != "/media/0") bad=1
+            if (require_ro && !index("," $6 ",", ",ro,")) bad=1
+        }
+        END { if (count != 1 || bad) exit 1 }
+    ' /proc/self/mountinfo || {
+        echo 'J706F: unexpected /sdcard mount or options' >&2
+        return 1
+    }
+}
+
 bind_media_ro() {
     if [ ! -d /data/media/0 ]; then
         echo 'J706F: missing /data/media/0' >&2
         return 1
     fi
+    [ ! -L /sdcard ] || return 1
     mkdir -p /sdcard || return 1
     if ! is_mounted /sdcard; then
         mount --bind /data/media/0 /sdcard || return 1
     fi
+    verify_media_mount 0 || return 1
     mount -o remount,ro,bind /sdcard || return 1
-    sdcard_ro=0
-    while read -r _dev sdcard_mnt _fs sdcard_opts _rest; do
-        if [ "$sdcard_mnt" = /sdcard ]; then
-            case ",$sdcard_opts," in
-                *,ro,*) sdcard_ro=1 ;;
-            esac
-        fi
-    done </proc/mounts
-    if [ "$sdcard_ro" != 1 ]; then
-        echo 'J706F: /sdcard is not read-only' >&2
-        return 1
-    fi
-    return 0
+    verify_media_mount 1
 }
 
 unmount_session_path() {
@@ -54,8 +61,11 @@ unmount_session_path() {
 stop_mtp() {
     # Recovery owns the child and its control pipe. Do not signal a PID from
     # the shell or reset USB underneath an ADB-initiated lock operation.
-    if [ -e "$MTP_ACTIVE" ]; then
-        [ -d "$MTP_ACTIVE" ] || return 1
+    # Recovery clears its own GUI state while waiting for this helper.
+    # External callers can also request that reset when MTP is off.
+    if [ -e "$MTP_ACTIVE" ] ||
+       { [ "${J706F_DATA_CALLER:-}" != recovery ] && [ -p /system/bin/orsin ]; }; then
+        [ ! -e "$MTP_ACTIVE" ] || [ -d "$MTP_ACTIVE" ] || return 1
         answer=$(timeout 5 twrp j706f-stop-mtp) || return 1
         [ "$answer" = J706F_MTP_STOPPED ] || return 1
     fi
@@ -89,7 +99,15 @@ lock_session() {
         printf 'relocking\n' >"$LOCK_TYPE" || return 1
     fi
     stop_mtp || { echo 'J706F: MTP shutdown unconfirmed' >&2; return 1; }
-    unmount_session_path /sdcard || return 1
+    foreign_sdcard=0
+    if is_mounted /sdcard; then
+        if verify_media_mount 0; then
+            unmount_session_path /sdcard || return 1
+        else
+            # Leave foreign mounts alone, but still revoke our keys and close the session.
+            foreign_sdcard=1
+        fi
+    fi
     evict_refs || return 1
     unmount_session_path /data || return 1
     rm -f "$REFS" "$LOCK_TYPE" || return 1
@@ -104,6 +122,7 @@ lock_session() {
             return 1
         fi
     fi
+    [ "$foreign_sdcard" = 0 ] || return 1
     rmdir "$RELOCK" || return 1
 }
 
@@ -157,7 +176,13 @@ case "${1:-}" in
         test "$(stat -f -c %T /tmp)" = tmpfs || fail 'session state requires tmpfs'
         mkdir "$OP" || fail 'another data operation is active'
         trap 'rmdir "$OP"' EXIT
-        if [ "$1" != lock ] && [ -e "$RELOCK" ]; then fail 'relock pending'; fi
+        if [ "$1" != lock ]; then
+            [ ! -e "$RELOCK" ] || fail 'relock pending'
+            [ ! -L /sdcard ] || fail 'refusing /sdcard symlink'
+            if is_mounted /sdcard; then
+                verify_media_mount 0 || fail 'refusing foreign /sdcard mount'
+            fi
+        fi
         ;;
 esac
 
@@ -211,7 +236,7 @@ printf '%s\n' "$de_out" | sed -n 's/.*ref=\([0-9a-f]*\).*/\1/p' >"$REFS"
 [ "$de_status" = 0 ] || fail 'DE unlock failed'
 test "$(awk 'END {print NR}' "$REFS")" = 2 || fail 'unexpected DE reference count'
 ltype=$(printf '%s\n' "$de_out" | sed -n 's/^lock_type=//p' | head -n 1)
-[ -n "$ltype" ] || ltype=none
+[ -n "$ltype" ] || fail 'missing lock type'
 
 if [ "$1" = de-init ]; then
     if [ "$ltype" = none ] ||

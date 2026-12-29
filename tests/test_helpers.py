@@ -67,8 +67,8 @@ def get_cached_profile_tool() -> Path:
     return binary
 
 
-def make_elf(*, e_type=2, machine=0xB7, version=1, phoff=0,
-             phentsize=0, phnum=0, size=64, ei_class=2, ei_data=1,
+def make_elf(*, e_type=2, machine=0xB7, version=1, phoff=64,
+             phentsize=56, phnum=1, size=120, ei_class=2, ei_data=1,
              ei_version=1):
     header = bytearray(64)
     header[0:4] = b"\x7fELF"

@@ -1,47 +1,34 @@
-# TB-J706F TWRP 12.1 validation checklist (`v1.1.7`)
+# TB-J706F TWRP 12.1 validation checklist (`v1.1.8`)
 
-## v1.1.7 partition maps
+## v1.1.8 · Prevent the 4 KiB startup write to `/misc`
 
-- [ ] Confirm the recovery UI reads `twrp.fstab` and still locks all 33 devices.
-- [ ] Verify an approved full A/B OTA resolves `/misc` directly from
-  `recovery.fstab` and leaves the inactive-slot and factory guards intact.
+- [x] Traced the bootloader control block (BCB) write and host-tested three protections in `v1.1.8`. Recovery locks all 33 partitions before parsing arguments, skips the startup `boot-recovery` write and skips BCB clearing. The patch preserves BCB reads and explicit recovery arguments.
+- [ ] Verify on hardware that an existing BCB request survives startup and that explicit recovery, fastboot and rescue requests still work.
+- [ ] On A and B, compare the BCB and `misc` write counters across startup. Require zero writes and verify that a normal reboot returns to the system without an extra recovery menu.
+- [x] Host-tested the 33 startup locks, 19 permanent protections and read-only, unsuffixed `/misc` entry in the Android OTA map.
+- [ ] Confirm all 33 startup locks and 19 permanent protections on hardware. Verify that a full OTA resolves the shared `/misc` path read-only and preserves the partition guards.
 
-## Read-only F2FS and automatic FBE unlock
+## Partition maps and A/B OTA
 
-**Isolated tests on the stock S630601 kernel.** In 34 synthetic F2FS mount trials, 28 mounts succeeded and six unclean mounts were refused. With the previous options, correcting one or two quota inode cold bits produced a synchronous 4 or 8 KiB node write. Neither `noquota` nor `norecovery` prevented it. This reproduces the observed write sizes but cannot identify the original device requests.
+- [ ] Confirm from the live recovery log that the UI selects `/etc/twrp.fstab`.
+- [ ] Test the six-image OTA profile with a matching AVB chain. Verify that `dtbo`, `vbmeta` and `vbmeta_system` stay locked and byte-identical through installation, interruption and retry.
+- [ ] On test hardware with a verified recovery path, interrupt a full OTA, confirm manual activation of the incomplete target is rejected, and retry the installation.
+- [ ] Verify automatic bootloader fallback and AVB rollback limits on test hardware.
 
-**v1.1.6 policy in QEMU.** The ARM64 profile tool and mount helper accepted clean images and rejected unclean checkpoints with and without orphan inodes. All four cases recorded zero writes during the read-only checks. A synthetic fscrypt v1 key allowed an encrypted file to be read and the key to be evicted. The image remained byte-identical. This test used a software key.
+## F2FS and FBE
 
-**Relock regression tests.** Earlier RAM boots exposed two problems. An MTP directory watch could leave a key busy, and the generic Boot HAL kept three vendor libraries mapped after a slot query. In QEMU, releasing the watch allowed key removal. The dedicated Boot HAL allowed immediate vendor unmount on both synthetic slots, exited when idle and restarted on the next query. Restoring vendor-first library lookup reproduced `EBUSY`.
+- [x] Implemented and host-tested relock state synchronization with MTP off in `v1.1.8`. An external shell asks recovery to reset the UI through the command FIFO. A recovery-initiated lock skips that call to avoid waiting on itself.
+- [ ] Test relock with MTP disabled and cancellation of credential entry. Verify key eviction, unmounts and zero userdata writes in both cases.
+- [ ] On disposable data, verify there is no repair or second mount attempt after an unclean F2FS refusal. Confirm automatic unlock resumes after a clean Android shutdown.
+- [ ] Verify read-only FBE unlock on ZUI 14. On Android 12+ custom ROMs, check vendor profile validation and decryption in TWRP.
+- [ ] Add decryption backends for KeyMint AIDL and `metadata_encryption`.
 
-**v1.1.6 offline verification.** All 64 host tests passed. The 96 MiB image passed the AVB hash footer, stock kernel, DTB, recovery DTBO and 114 ELF dependency checks. The verifier checked Boot HAL registration and library lookup, F2FS mount options, key removal, MTP shutdown and OTA guards. The vendor profile rejected four missing-library cases and a conflicting Keymaster declaration.
-
-**S630601 ROW RAM boot.** FBE unlocked automatically. MTP reported one read-only internal storage entry (`0x0001`). After closing the host session, we queried the slot and started the shell lock 0.27 seconds later. The MTP server exited, all three keys reached `ABSENT` and `/sdcard`, `/data` and `/vendor` unmounted in 2.10 seconds. The Boot HAL was still running with no vendor mappings. After idle exit, another slot query restarted the service and left all three mounts closed.
-
-All 33 partitions remained read-only at each check, including the 19 permanent protections. From before the data mount through relock and the final slot query, the trace recorded no block writes or F2FS checkpoints. Userdata and all six UFS devices reported zero completed writes at 95.15 seconds. The tablet returned to stock Android on slot A with unchanged GPT and bootloader slot state.
-
-- [ ] Repeat the lock test with MTP disabled and test credential cancellation. Confirm key eviction, unmounts and zero userdata writes in both cases.
-- [ ] On disposable data, confirm that recovery leaves unclean F2FS locked without repair or a second mount attempt, and that a clean Android shutdown restores automatic unlock.
-
-## 1. A/B `payload.bin` OTA & Slot B live validation
-
-- [ ] Test the six-image path on hardware with a verified matching AVB chain. Confirm that the three retained partitions stay locked and byte-identical through installation, interruption and retry.
-- [ ] On test hardware with a verified recovery path, check interrupted installs, manual switch rejection, a full OTA retry and Android success marking. Confirm bootloader fallback and AVB rollback limits before using a production device.
-- [ ] Populate a bootable slot B with `system_b`, `system_ext_b`, `product_b`, `vendor_b`, `boot_b`, `recovery_b`, `dtbo_b`, `vbmeta_b`, and `vbmeta_system_b`. Switch between A and B and verify that both boot.
-- [ ] Apply a full ZUI 14 or Android 12+ `payload.bin` OTA to a populated inactive slot on hardware. Verify logical partition writes to `super`, boot the updated slot, and check integrity.
-
-## 2. MTP, USB, removable media & stylus hardware validation
-
-### Read-only RAM boot checks
-
-**v1.1.5 offline verification.** All 54 host tests passed. The 96 MiB image passed the AVB hash footer, stock kernel, DTB, recovery DTBO and 115 ELF dependency checks. The verifier confirmed the adbd patch, USB initialization order, read-only MTP reporting and OTA guards. The vendor profile passed its ELF checks and rejected four missing-file cases and a conflicting HAL declaration.
-
-**S630601 ROW RAM boot.** All 17 `adb reconnect` trials restored the shell within 1.13 seconds (10 MTP + ADB, 7 ADB only). The same test on v1.1.4 had three delays of 14.45–14.88 seconds. No v1.1.5 trace showed a controller stop or gadget disconnect. MTP reported one read-only storage entry (`0x0001`) at startup and after all 10 reconnects. All 33 locks, including the 19 permanent protections, held at both checks. UFS write counters stayed at zero and GPT and slot checks matched.
+## MTP and USB
 
 - [ ] Repeat the reconnect tests on other hosts and USB controllers. Check that a timeout or unbind still allows a fresh connection.
 - [ ] Unplug and reconnect the cable with an MTP session open. Verify a fresh session, no duplicate storage entries and recovery of both USB functions. Toggle MTP off and on, then check that writable removable media still report `0x0000`.
 
-### External hardware
+## Removable media and stylus
 
 - [ ] Test microSD at boot and on hotplug. Check mounting, MTP refresh, removal, and reinsertion without restarting recovery.
 - [ ] Connect a USB-C OTG drive, using a powered hub if needed. Verify host negotiation, detection, safe removal, and return to ADB/MTP device mode.
@@ -49,12 +36,7 @@ All 33 partitions remained read-only at each check, including the 19 permanent p
 - [ ] Run full GUI backups to physical microSD and USB-C OTG storage and verify the SHA-256 digests.
 - [ ] Check Lenovo stylus input, pressure, and edge alignment with a compatible pen.
 
-## 3. ZUI 14 / Android 12+ custom ROM FBE live validation
-
-- [ ] Unlock encrypted `/data` on a ZUI 14 device and verify read-only access. Check boot, vendor pin verification, and FBE unlock on Android 12+ custom ROMs.
-- [ ] Add decryption backends for KeyMint AIDL and `metadata_encryption`.
-
-## 4. Flashed-recovery & destructive E2E checks
+## Flashed recovery and destructive tests
 
 - [ ] With TWRP flashed to recovery, verify reboot into `fastbootd` and test flashing and resizing logical partitions in `super`.
 - [ ] On disposable user data, test Format Data, Android 11 re-encryption on first boot, and a full backup/restore cycle. Confirm Wi-Fi, sensors, audio, and Widevine L1 still work.

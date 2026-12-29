@@ -31,7 +31,7 @@ def ramdisk_libs(path):
             raise ValueError("expected recovery v2")
         kernel, _, size = struct.unpack_from("<3I", header, 8)
         f.seek(4096 + ((kernel + 4095) & ~4095))
-        return {name.split("/")[-1] for name, _, _ in entries(gzip.decompress(f.read(size)))
+        return {name for name, _, _ in entries(gzip.decompress(f.read(size)))
                 if name.startswith("system/lib64/")}
 
 
@@ -62,9 +62,18 @@ def audit(vendor, recovery, debugfs):
         elf = Path(tmp) / "input"
         while pending:
             name = pending.pop()
-            if name in files:
+            if name in files or name in missing:
                 continue
             raw = read(name)
+            # Match the service LD_LIBRARY_PATH. Explicit plugins already
+            # have a hw/ path and must never fall back to a different file.
+            if not raw and name.startswith("lib64/") and not name.startswith("lib64/hw/"):
+                hw = "lib64/hw/" + Path(name).name
+                if hw in files:
+                    continue
+                raw = read(hw)
+                if raw:
+                    name = hw
             if not raw:
                 missing.add(name)
                 continue
@@ -77,7 +86,7 @@ def audit(vendor, recovery, debugfs):
             for lib in needed:
                 if not re.fullmatch(r"[a-zA-Z0-9+._@-]+", lib):
                     raise ValueError("unexpected SONAME")
-                if lib not in available:
+                if "system/lib64/" + lib not in available:
                     pending.append("lib64/" + lib)
     return {"services": SERVICES, "vendor": files, "unresolved": sorted(missing)}
 

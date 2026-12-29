@@ -103,7 +103,9 @@ def ramdisk(image, extra, peer):
         out.extend(h[:54] + b"%08x" % len(body) + h[62:] + body)
         out.extend(bytes(-len(out) % 4))
     for name, body in extra.items():
-        append(out, name, body, 0o100755 if name in ("slot-client", "io-fault", "fscrypt-test", "lab-gatekeeper") else 0o100644)
+        executable = name in ("slot-client", "io-fault", "fscrypt-test", "lab-gatekeeper",
+                              "system/bin/j706f-stage")
+        append(out, name, body, 0o100755 if executable else 0o100644)
     append(out, "TRAILER!!!", b"", 0)
     copied = next(b for n, _, b in entries(out) if n == "system/bin/recovery")
     if hashlib.sha256(copied).digest() != original:
@@ -133,10 +135,11 @@ def main():
     ap.add_argument("--io-fault", type=Path, help="static ARM64 guest mapper fault helper")
     ap.add_argument("--images", action="store_true", help="exercise RAM image validation")
     ap.add_argument("--policy-only", action="store_true", help="test default read-only policy")
-    ap.add_argument("--media", choices=["fat32", "exfat", "ntfs"], help="test a generated removable volume")
+    layout = ap.add_mutually_exclusive_group()
+    layout.add_argument("--media", choices=["fat32", "exfat", "ntfs"], help="test a generated removable volume")
     ap.add_argument("--super-test", action="store_true", help="round-trip both LP metadata slots")
-    ap.add_argument("--isolation", action="store_true", help="inject invalid data mount entries")
-    ap.add_argument("--fscrypt", type=Path, help="static ARM64 fscrypt test executable")
+    layout.add_argument("--isolation", action="store_true", help="inject invalid data mount entries")
+    ap.add_argument("--fscrypt", type=Path, help="static ARM64 fscrypt test executable with j706f-stage alongside")
     ap.add_argument("--gatekeeper", type=Path, help="Colab-built guest Gatekeeper test")
     ap.add_argument("--gatekeeper-lib", type=Path, help="matching ARM64 libgatekeeper.so")
     args = ap.parse_args()
@@ -205,6 +208,8 @@ def main():
                             "encrypt,^orphan_file,^metadata_csum_seed", disk], check=True)
             extra["fscrypt.img"] = disk.read_bytes()
             extra["fscrypt-test"] = args.fscrypt.read_bytes()
+            # The export probe is a tests-only module, absent from production.
+            extra["system/bin/j706f-stage"] = args.fscrypt.with_name("j706f-stage").read_bytes()
             extra["fscrypt.sh"] = (HERE / "fscrypt.sh").read_bytes()
         if args.gatekeeper:
             extra["lab-gatekeeper"] = args.gatekeeper.read_bytes()

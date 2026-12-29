@@ -41,18 +41,14 @@ endif
 PRODUCT_PACKAGES += j706f-fbe
 
 PRODUCT_COPY_FILES += \
-    device/lenovo/J706F/recovery/root/j706f-row.sha256:recovery/root/system/etc/j706f-row.sha256
-PRODUCT_COPY_FILES += \
-    device/lenovo/J706F/recovery/root/j706f-zui14.sha256:recovery/root/system/etc/j706f-zui14.sha256
-PRODUCT_COPY_FILES += \
-    device/lenovo/J706F/recovery/root/j706f-profiles.conf:recovery/root/system/etc/j706f-profiles.conf
-PRODUCT_COPY_FILES += \
-    device/lenovo/J706F/recovery/root/j706f-security.sh:recovery/root/system/etc/j706f-security.sh \
-    device/lenovo/J706F/recovery/root/j706f-qseecomd.sh:recovery/root/system/etc/j706f-qseecomd.sh \
-    device/lenovo/J706F/recovery/root/j706f-data.sh:recovery/root/system/etc/j706f-data.sh
+    device/lenovo/J706F/recovery/etc/j706f-row.sha256:recovery/root/system/etc/j706f-row.sha256 \
+    device/lenovo/J706F/recovery/etc/j706f-zui14.sha256:recovery/root/system/etc/j706f-zui14.sha256 \
+    device/lenovo/J706F/recovery/etc/j706f-security.sh:recovery/root/system/etc/j706f-security.sh \
+    device/lenovo/J706F/recovery/etc/j706f-qseecomd.sh:recovery/root/system/etc/j706f-qseecomd.sh \
+    device/lenovo/J706F/recovery/etc/j706f-data.sh:recovery/root/system/etc/j706f-data.sh
 PRODUCT_DEFAULT_PROPERTY_OVERRIDES += \
     ro.vendor.build.security_patch=2023-08-05
-PRODUCT_PACKAGES += j706f-stage j706f-decrypt
+PRODUCT_PACKAGES += j706f-decrypt
 PRODUCT_PACKAGES += update_engine_sideload
 PRODUCT_PACKAGES += j706f-bootctl j706f-boot-hal
 PRODUCT_PACKAGES += j706f-profile

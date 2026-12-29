@@ -12,7 +12,7 @@ from test_helpers import ROOT, compile_cpp, get_cached_profile_tool
 import verify_source
 
 
-HELPER = ROOT / "recovery/root/j706f-data.sh"
+HELPER = ROOT / "recovery/etc/j706f-data.sh"
 OPTS = "ro,inlinecrypt,nodiscard,background_gc=off"
 MAGIC = 0xF2F52010
 
@@ -115,7 +115,10 @@ int main(int argc, char **argv) {
             "mount": """
                 echo "$*" >>calls
                 case "$1" in
-                    --bind) echo "disk /sdcard none ro" >>mounts; exit 0;;
+                    --bind)
+                        echo "disk /sdcard none ro" >>mounts
+                        echo "21 1 8:15 /media/0 /sdcard ro - f2fs disk ro" >>mountinfo
+                        exit 0;;
                     -o) exit 0;;
                 esac
                 test "$FAIL" != mount
@@ -186,11 +189,9 @@ int main(int argc, char **argv) {
     def test_image_mount_guards(self):
         profile = get_cached_profile_tool().read_bytes()
         files = {"system/bin/j706f-profile": profile, "system/etc/j706f-data.sh": HELPER.read_bytes()}
-        verify_source.check_data_mount(files, "v1.1.6")
-        with self.assertRaises(ValueError):
-            verify_source.check_data_mount({**files, "j706f-data.sh": b"old helper"}, "v1.1.6")
+        verify_source.check_data_mount(files)
         for path, marker in (("system/bin/j706f-profile", OPTS.encode()),
                              ("system/bin/j706f-profile", b"--check-f2fs"),
                              ("system/etc/j706f-data.sh", b"--check-f2fs")):
             with self.subTest(marker=marker), self.assertRaises(ValueError):
-                verify_source.check_data_mount({**files, path: files[path].replace(marker, b"")}, "v1.1.6")
+                verify_source.check_data_mount({**files, path: files[path].replace(marker, b"")})

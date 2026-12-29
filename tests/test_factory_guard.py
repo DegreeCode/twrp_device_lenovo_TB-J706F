@@ -26,7 +26,7 @@ class FactoryGuard(unittest.TestCase):
                 check_policy([n for n in NAMES if n != name], NAMES)
         with self.assertRaises(ValueError):
             check_policy(NAMES + ["ssd"], NAMES)
-        for path in ("recovery/root/j706f-security.sh", "tests/virt/setup.sh", "tests/virt/check.sh"):
+        for path in ("recovery/etc/j706f-security.sh", "tests/virt/setup.sh", "tests/virt/check.sh"):
             source = (ROOT / path).read_text().replace("\\\n", " ")
             loops = re.findall(r"for (?:part|p) in (boot_a boot_b recovery_a .*?); do", source)
             self.assertEqual(len(loops), 2 if path.endswith("/check.sh") else 1)

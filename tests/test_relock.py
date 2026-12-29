@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_helpers import PATCH, ROOT, compile_cpp
+from test_helpers import PATCH, ROOT, compile_cpp, patch_live_text
 
 
 class RelockTest(unittest.TestCase):
@@ -126,7 +126,7 @@ int main() {
         self.assertNotIn('/proc/', log)
 
     def test_security_stop_waits_for_init(self):
-        script = (ROOT / 'recovery/root/j706f-security.sh').read_text()
+        script = (ROOT / 'recovery/etc/j706f-security.sh').read_text()
         script = script.replace('/tmp/j706f-', './mock-').replace('/dev/', './mock-dev/')
         for failure in (False, True):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
@@ -158,8 +158,38 @@ int main() {
                 self.assertTrue((base / 'waited').exists())
                 self.assertEqual((base / 'stops').read_text(), 'j706f-qseecomd\n')
 
+    def test_listener_state_must_clear_before_start(self):
+        script = (ROOT / "recovery/etc/j706f-security.sh").read_text()
+        start = script.index("setprop vendor.sys.listeners.registered")
+        gate = script[start:script.index("ready=0", start)]
+        stubs = """
+            set -eu
+            fail() { echo "$*" >&2; exit 1; }
+            setprop() {
+                test "$1" = vendor.sys.listeners.registered && test "$2" = "" &&
+                    test "$MODE" != failure
+            }
+            getprop() {
+                test "$1" = vendor.sys.listeners.registered
+                if [ "$MODE" = stale ]; then echo true; fi
+            }
+            start() { echo "$1"; }
+        """
+        for mode, error in (("failure", "cannot clear"), ("stale", "stale QSEECom"), ("ok", "")):
+            with self.subTest(mode=mode):
+                result = subprocess.run(["/bin/sh", "-c", stubs + gate],
+                                        env={"PATH": "", "MODE": mode}, text=True,
+                                        capture_output=True, timeout=3)
+                self.assertEqual(result.returncode, int(bool(error)))
+                self.assertIn(error, result.stderr)
+                self.assertEqual(result.stdout.strip(), "" if error else "j706f-qseecomd")
+
     def test_internal_storage_does_not_pin_inodes(self):
-        self.assertIn('if (strcmp(getPath(), "/sdcard") == 0) {\n+\t\t\t\tMTPI(', PATCH)
+        branch = patch_live_text('if (strcmp(getPath(), "/sdcard")', "inotify_fd = inotify_init()")
+        self.assertRegex(" ".join(branch.split()),
+                         r'if \(strcmp\(getPath\(\), "/sdcard"\) == 0\) \{ '
+                         r'MTPI\("J706F: internal MTP storage without inode watches\\n"\); '
+                         r'\} else if \(use_mutex\)')
         self.assertIn('if (inotify_fd >= 0) addInotify(tree);', PATCH)
         self.assertIn('if (read_count == 0) _exit(0);', PATCH)
         self.assertIn('J706F_MTP_STOPPED', PATCH)

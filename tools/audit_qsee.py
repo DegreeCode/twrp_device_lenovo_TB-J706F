@@ -134,7 +134,7 @@ def audit(args):
                            "references_listener_property": READY.encode() + b"\0" in data}
             if name == "bin/qseecomd":
                 pending.extend("lib64/" + d for d in dynamic if d not in deps)
-            pending.extend("lib64/" + d for d in deps if d not in available)
+            pending.extend("lib64/" + d for d in deps if "system/lib64/" + d not in available)
             if name in ("lib64/libkeymasterdeviceutils.so", "lib64/libssd.so",
                         "lib64/librpmb.so", "lib64/libdrmfs.so"):
                 edges[name] = calls(args.objdump, tmp)

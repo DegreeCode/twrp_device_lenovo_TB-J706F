@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include <cstdint>
+#include <cstdlib>
 #include <vector>
 #include <cstring>
 #include <string>
@@ -551,6 +552,7 @@ inline int runDataHelper(const char* arg, const std::string* stdinData = nullptr
             const_cast<char*>(arg),
             nullptr,
         };
+        if (setenv("J706F_DATA_CALLER", "recovery", 1) != 0) _exit(127);
         execv(argv[0], argv);
         _exit(127);
     }

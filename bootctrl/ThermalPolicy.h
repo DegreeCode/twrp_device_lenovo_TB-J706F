@@ -154,7 +154,9 @@ inline bool parseThermalTempC(const std::string& raw, int& tempCOut) {
 }
 
 inline std::vector<std::string> discoverCpuThermalPaths(
-    const std::string& thermalRoot = "/sys/class/thermal") {
+    const std::string& thermalRoot = "/sys/class/thermal",
+    std::vector<std::string>* coreFallback = nullptr) {
+    if (coreFallback) coreFallback->clear();
     std::vector<std::pair<unsigned long long, std::string>> zones;
     if (thermalRoot.empty()) return {};
     DIR* dir = opendir(thermalRoot.c_str());
@@ -202,7 +204,9 @@ inline std::vector<std::string> discoverCpuThermalPaths(
             corePaths.push_back(base + zone.second + "/temp");
         }
     }
-    return !subsystemPaths.empty() ? subsystemPaths : corePaths;
+    if (subsystemPaths.empty()) return corePaths;
+    if (coreFallback) *coreFallback = std::move(corePaths);
+    return subsystemPaths;
 }
 
 class CpuThermalMonitor {
@@ -252,8 +256,7 @@ class CpuThermalMonitor {
             outC = cachedTempC_;
             return true;
         }
-        paths_ = discoverCpuThermalPaths(thermalRoot);
-        scanned_ = true;
+        scan();
         if (readZonesMilliC(sampleMilliC)) {
             updateCache(sampleMilliC);
             outC = cachedTempC_;
@@ -261,7 +264,6 @@ class CpuThermalMonitor {
         }
         hasValidReading_ = false;
         hasSmoothed_ = false;
-        if (!paths_.empty()) return false;
         int fallbackMilliC = 0;
         if (readFallbackMilliC(fallbackMilliC)) {
             updateCache(fallbackMilliC);
@@ -276,6 +278,7 @@ class CpuThermalMonitor {
     static constexpr int kMaxStepMilliC = 3000;  // max +-3.0C per refresh
 
     mutable std::mutex mu_;
+    std::vector<std::string> coreFallback_;
 
     static double monotonicSec() {
         struct timespec ts {};
@@ -285,8 +288,11 @@ class CpuThermalMonitor {
     }
 
     void ensureScanned() {
-        if (scanned_) return;
-        paths_ = discoverCpuThermalPaths(thermalRoot);
+        if (!scanned_) scan();
+    }
+
+    void scan() {
+        paths_ = discoverCpuThermalPaths(thermalRoot, &coreFallback_);
         scanned_ = true;
     }
 
@@ -314,9 +320,14 @@ class CpuThermalMonitor {
     }
 
     bool readZonesMilliC(int& outMilliC) const {
+        return readMedianMilliC(paths_, outMilliC) ||
+               readMedianMilliC(coreFallback_, outMilliC);
+    }
+
+    static bool readMedianMilliC(const std::vector<std::string>& paths, int& outMilliC) {
         std::vector<int> samples;
-        samples.reserve(paths_.size());
-        for (const std::string& path : paths_) {
+        samples.reserve(paths.size());
+        for (const std::string& path : paths) {
             std::string raw;
             if (!thermal_detail::readSmallFile(path, raw)) continue;
             int milliC = 0;

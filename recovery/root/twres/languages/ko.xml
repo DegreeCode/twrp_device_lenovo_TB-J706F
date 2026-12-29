@@ -613,7 +613,7 @@
 		<string name="cannot_resize">{1}의 크기를 조정할 수 없습니다.</string>
 		<string name="repair_resize">크기 조정 전 {1} 복구 중.</string>
 		<string name="unable_resize">{1}의 크기를 조정할 수 없습니다.</string>
-		<string name="no_digest_found" version="2">'{1}'의 다이제스트 파일이 없습니다. 복원하려면 다이제스트 검증을 해제하세요.</string>
+		<string name="no_digest_found" version="2">'{1}'의 다이제스트 파일이 없습니다. 원시 파티션 이미지를 복원하려면 SHA-256 검증이 필수입니다. 일반 tar 백업은 다이제스트 검증을 해제하고 복원할 수 있습니다.</string>
 		<string name="digest_fail_match" version="2">'{1}'의 다이제스트가 일치하지 않습니다.</string>
 		<string name="digest_matched" version="2">'{1}'의 다이제스트가 일치합니다.</string>
 		<string name="fail_decrypt_tar">tar 파일 '{1}' 복호화 실패</string>
