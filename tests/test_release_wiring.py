@@ -22,6 +22,18 @@ with mock.patch.object(sys, "path", [str(ROOT), *sys.path]):
 RECOVERY = ROOT / "recovery/root"
 ETC = ROOT / "recovery/etc"
 VIRT = ROOT / "tests/virt"
+UPSTREAM = (ROOT.parents[2] / "bootable/recovery"
+            if ROOT.parts[-3:] == ("device", "lenovo", "J706F") else None)
+BCB_STARTUP = "J706F: skipping startup BCB write to keep /misc read-only"
+BCB_CLEAR = "J706F: keeping /misc read-only; skipping BCB clear"
+
+
+def xml_strings(xml):
+    return {s.attrib["name"]: s.text or "" for s in xml.findall("./resources/string")}
+
+
+def placeholders(value):
+    return re.findall(r"\{\d+\}|%tw_\w+%|%llu|%i%%", value)
 
 
 class ReleaseWiringTest(unittest.TestCase):
@@ -183,8 +195,8 @@ class ReleaseWiringTest(unittest.TestCase):
 
     def test_recovery_requires_both_bcb_markers(self):
         added = "\n".join(line[1:] for line in PATCH.splitlines() if line.startswith("+")).encode()
-        startup = b"J706F: skipping startup BCB write to keep /misc read-only"
-        clear = b"J706F: keeping /misc read-only; skipping BCB clear"
+        startup = BCB_STARTUP.encode()
+        clear = BCB_CLEAR.encode()
         library, recovery = "system/lib64/libaosprecovery.so", "system/bin/recovery"
         files = {library: patch_live_text("diff --git a/install/get_args.cpp ", "diff --git a/mtp/").encode(),
                  recovery: added.replace(startup, b""), "system/bin/minadbd": b"DONEDONE",
@@ -219,18 +231,19 @@ class ReleaseWiringTest(unittest.TestCase):
             "std::vector<std::string> options(args.cbegin() + 1, args.cend());",
             "if (!update_bootloader_message(options, &err)) {",
             'LOG(ERROR) << "Failed to set BCB message: " << err;', "}"])
-        self.assertEqual(added, ['LOG(INFO) << "J706F: skipping startup BCB write to keep /misc read-only";'])
-        # Also examine the applied source when running in a synced build tree.
-        if ROOT.parts[-3:] == ("device", "lenovo", "J706F"):
-            source = (ROOT.parents[2] / "bootable/recovery/install/get_args.cpp").read_text()
-            for token in ("read_bootloader_message(", "boot-fastboot", "boot-rescue", ".recovery"):
-                self.assertIn(token, source)
-            self.assertRegex(source, r"args\b[^;]*\*argv")
-            self.assertNotIn("update_bootloader_message(", source)
+        self.assertEqual(added, [f'LOG(INFO) << "{BCB_STARTUP}";'])
 
         clear = patch_live_text("void TWFunc::Clear_Bootloader_Message() {", "void TWFunc::Update_Intent_File")
         self.assertNotIn("clear_bootloader_message(", clear)
-        self.assertIn("J706F: keeping /misc read-only; skipping BCB clear", clear)
+        self.assertIn(BCB_CLEAR, clear)
+
+    @unittest.skipUnless(UPSTREAM, "requires a synced TWRP tree at device/lenovo/J706F")
+    def test_applied_get_args_patch(self):
+        source = (UPSTREAM / "install/get_args.cpp").read_text()
+        for token in ("read_bootloader_message(", "boot-fastboot", "boot-rescue", ".recovery"):
+            self.assertIn(token, source)
+        self.assertRegex(source, r"args\b[^;]*\*argv")
+        self.assertNotIn("update_bootloader_message(", source)
 
     def test_ota_partition_map(self):
         text = (ROOT / "recovery/recovery.fstab").read_text()
@@ -348,13 +361,7 @@ class ReleaseWiringTest(unittest.TestCase):
         for slot in ("font_l", "font_m", "font_s", "fixed"):
             self.assertEqual(fonts.get(slot), "DroidSansFallback.ttf")
 
-        def strings(xml):
-            return {s.attrib["name"]: s.text or "" for s in xml.findall("./resources/string")}
-
-        def placeholders(value):
-            return re.findall(r"\{\d+\}|%tw_\w+%|%llu|%i%%", value)
-
-        korean = strings(ko)
+        korean = xml_strings(ko)
         self.assertGreaterEqual(len(korean), 500)
         self.assertIn("yes", korean["yes_continue"].lower())
         # These contracts also run in a standalone checkout without upstream TWRP.
@@ -367,12 +374,19 @@ class ReleaseWiringTest(unittest.TestCase):
         }
         for key, tokens in expected.items():
             self.assertEqual(placeholders(korean[key]), tokens, key)
-        en_path = ROOT.parent / "work/bootable_recovery/gui/theme/common/languages/en.xml"
-        if en_path.is_file():
-            english = strings(ET.parse(en_path))
-            self.assertEqual(korean.keys(), english.keys())
-            for key, value in english.items():
-                self.assertCountEqual(placeholders(korean[key]), placeholders(value), key)
+
+    def test_korean_english_parity(self):
+        if "TWRP_EN_XML" in os.environ:
+            en_path = Path(os.environ["TWRP_EN_XML"])
+        elif UPSTREAM:
+            en_path = UPSTREAM / "gui/theme/common/languages/en.xml"
+        else:
+            self.skipTest("set TWRP_EN_XML or run in a synced TWRP tree")
+        korean = xml_strings(ET.parse(RECOVERY / "twres/languages/ko.xml"))
+        english = xml_strings(ET.parse(en_path))
+        self.assertEqual(set(korean), set(english))
+        for key, value in english.items():
+            self.assertCountEqual(placeholders(korean[key]), placeholders(value), msg=key)
 
     def test_script_syntax(self):
         for directory in (RECOVERY, ETC, ROOT / "tools", VIRT):

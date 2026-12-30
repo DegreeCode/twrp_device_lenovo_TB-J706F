@@ -86,6 +86,13 @@ python3 verify_source.py --version v1.1.8 \
 
 The output image is `out/target/product/J706F/recovery.img`.
 
+Standalone host tests report the two checks that need upstream sources as
+skipped. Set `TWRP_EN_XML` to the matching TeamWin English XML to check
+translation keys and placeholders independently. In a synced tree at
+`device/lenovo/J706F`, the tests use `bootable/recovery` for the English
+XML and the patched `install/get_args.cpp`. Missing configured files fail
+the corresponding test.
+
 ## Known Limitations
 
 - Physical microSD hotplug, USB-C OTG backups, and Lenovo stylus input still need hardware testing.
