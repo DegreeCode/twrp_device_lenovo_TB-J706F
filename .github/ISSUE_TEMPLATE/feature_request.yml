@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Please check [`TODO.md`](https://github.com/DegreeCode/twrp_device_lenovo_TB-J706F/blob/next/TODO.md) first to see if the feature is already listed as a planned follow-up.
+        Please check [`README.md`](https://github.com/DegreeCode/twrp_device_lenovo_TB-J706F/blob/next/README.md#known-limitations) first to see if the limitation or feature is already documented.
 
   - type: textarea
     id: problem

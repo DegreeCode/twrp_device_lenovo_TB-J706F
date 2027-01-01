@@ -80,7 +80,7 @@ body:
       options:
         - label: My device is a Lenovo Tab P11 Pro (`TB-J706F`, Wi-Fi, Qualcomm SM7150).
           required: true
-        - label: I checked `README.md` (Known Limitations) and `TODO.md` to confirm this is not an intentional policy block or already tracked limitation.
+        - label: I checked `README.md` (Known Limitations) to confirm this is not an intentional policy block or already tracked limitation.
           required: true
         - label: I redacted personal information, serial numbers, and secrets from all logs.
           required: true

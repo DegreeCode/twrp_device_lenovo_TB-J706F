@@ -3,6 +3,6 @@ contact_links:
   - name: Report a Security Vulnerability (Private)
     url: https://github.com/DegreeCode/twrp_device_lenovo_TB-J706F/security/advisories/new
     about: Privately report partition-protection bypasses, DRM/factory corruption risks, or FBE isolation bugs.
-  - name: Known Limitations & Roadmap (TODO.md)
-    url: https://github.com/DegreeCode/twrp_device_lenovo_TB-J706F/blob/next/TODO.md
-    about: Review documented limitations and follow-up items before opening a new issue.
+  - name: Known Limitations (README.md)
+    url: https://github.com/DegreeCode/twrp_device_lenovo_TB-J706F/blob/next/README.md#known-limitations
+    about: Review documented limitations before opening a new issue.
